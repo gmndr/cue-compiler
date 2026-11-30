@@ -32,7 +32,11 @@ trino-cue/cue/
     └── identifiants/               # identifiants / secrets (à surcharger par env)
 trino-cue/generated/trino-values.yaml   # values surchargées générées (official + dev)
 generated/<platform>/               # values générées par le compilateur (voir ci-dessous)
-tests/                              # tests unitaires du compilateur
+└── trino-tenant/
+    ├── contracts.cue               #   schémas CUE des contrats utilisés (depuis catalog/contracts/)
+    ├── trino.cue                   #   bindings résolus (unifiés aux schémas) + values
+    └── trino-values.yaml           #   values Helm minimales de la release trino
+tests/                              # tests unitaires (moteur + template trino)
 ```
 
 Pour ajouter un contexte (ex. `prod`), créer `overrides/prod/trino.cue`
@@ -158,3 +162,32 @@ Conventions de nommage : le Secret d'un binding est `okdp-bind-<release>-<slot>`
 
 Pour ajouter un service : créer `templates/<templateFile>.py` avec une fonction
 `render(ctx)` et renseigner `spec.templateFile` dans `catalog/services/<service>.yaml`.
+
+### Exemple : Trino (`trino-tenant`)
+
+Le template du service trino est `templates/trino.py` (référencé par
+`spec.templateFile: trino` dans `catalog/services/trino.yaml`). Pour la platform
+`platforms/trino-tenant.yaml`, il génère `generated/trino-tenant/trino-values.yaml` :
+
+- `server.workers: 0` (paramètre de la release) ;
+- un seul catalogue `hive` (`connector.name=hive`,
+  `hive.metastore.uri=thrift://hive.okdp-demo.svc.cluster.local:9083` depuis la
+  connexion `catalog`, endpoint S3 `http://s3.okdp-demo.svc.cluster.local:8333`
+  depuis `catalogStorage`), les catalogues par défaut `tpch`/`tpcds` étant annulés ;
+- identifiants uniquement en références : env `AWS_ACCESS_KEY_ID` /
+  `AWS_SECRET_ACCESS_KEY` depuis le Secret du binding `catalogStorageAccess`
+  (`okdp-bind-trino-catalogstorageaccess`, clés `access-key-id` /
+  `secret-access-key`), expansés dans le catalogue via `${AWS_ACCESS_KEY_ID}` /
+  `${AWS_SECRET_ACCESS_KEY}` ; secret interne trino via `okdp-bind-trino-internal`
+  (clé `shared-secret`) et `internal-communication.shared-secret=${TRINO_SHARED_SECRET}`.
+
+Les dépendances (SeaweedFS `s3`, Hive Metastore `hive`, PostgreSQL `pg`, ESO) ne sont
+pas templatisées ici : seules les données de connexion figurent dans les values.
+
+```sh
+python3 tools/compile_platform.py trino-tenant
+python3 tools/compile_platform.py --check
+helm template trino ./charts/trino -n okdp-demo -f generated/trino-tenant/trino-values.yaml
+cue vet ./generated/trino-tenant
+cue export ./generated/trino-tenant -e trino.values --out yaml | diff - generated/trino-tenant/trino-values.yaml
+```
