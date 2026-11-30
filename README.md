@@ -11,18 +11,11 @@ Le dépôt est un module CUE (`cue.mod/module.cue`, module
 `github.com/gmndr/cue-compiler`).
 
 ```
-catalog/                            # input imposé : services, contracts, provisioners, charts de binding
-├── services/                       #   ServiceDefinition (chart, connections, provisioners, templateFile)
-├── contracts/                      #   Contract (claim + binding + secret, façon JSON schema)
-└── provisioners/                   #   ProvisionerSet par contrat
-platforms/                          # input : claims d'un gestionnaire (kind: Platform)
 charts/trino/                       # chart upstream OFFICIEL (trino 1.42.2, appVersion 480)
 ├── Chart.yaml                      #   version: 1.42.2
 ├── values.yaml                     #   values officielles par défaut (source de vérité)
 └── templates/                      #   templates Helm du chart
 tools/values2cue.py                 # convertit values.yaml -> base CUE (valeurs par défaut)
-tools/compile_platform.py           # compile platforms/ + catalog/ -> generated/<platform>/ (voir ci-dessous)
-templates/<service>.py              # template de values d'un service (nom = spec.templateFile du service)
 trino-cue/cue/
 ├── main.cue                        # point d'entrée : output: dev.trino
 ├── base/trino.cue                  # GÉNÉRÉ depuis charts/trino/values.yaml (défauts du chart)
@@ -31,8 +24,6 @@ trino-cue/cue/
     ├── connexions/                 # connexions externes (postgres, s3, ...)
     └── identifiants/               # identifiants / secrets (à surcharger par env)
 trino-cue/generated/trino-values.yaml   # values surchargées générées (official + dev)
-generated/<platform>/               # values générées par le compilateur (voir ci-dessous)
-tests/                              # tests unitaires du compilateur
 ```
 
 Pour ajouter un contexte (ex. `prod`), créer `overrides/prod/trino.cue`
@@ -107,54 +98,3 @@ Détail des options d'export :
 > `cue vet github.com/gmndr/cue-compiler/trino-cue/cue:main`.
 
 Version de langage CUE épinglée : `v0.9.0` (compatible cue >= v0.9).
-
-## Compiler une platform (génération des values depuis platforms/ + catalog/)
-
-`tools/compile_platform.py` lit une platform `platforms/<name>.yaml` et le `catalog/`
-(services, contracts, provisioners), résout les `claims`/`claimRef`/`connectionRef` de
-chaque release en *bindings* conformes aux contrats (endpoints calculés depuis le
-provisioner, références de Secrets — jamais de données en clair), valide claims et
-bindings contre les contrats, puis fait produire les values du chart par le **template
-du service** : `templates/<spec.templateFile>.py`, la fonction `render(ctx)` reçoit
-`release`, `namespace`, `parameters`, `connections` (bindings résolus), `chart` et
-`chart_defaults`.
-
-Seules les releases dont le service a un template implémenté produisent des values ;
-les autres (dépendances : SeaweedFS, Hive Metastore, PostgreSQL, ESO, ...) sont
-traitées à part — seules les données nécessaires pour s'y connecter figurent dans
-les values générées.
-
-Sous `generated/<platform>/` :
-
-- `<release>-values.yaml` : values Helm **minimales** du chart upstream de la release
-  (uniquement les valeurs surchargées) ; **aucune donnée secrète en clair**, les
-  identifiants n'y figurent que comme références de Secrets Kubernetes
-  (`valueFrom.secretKeyRef`, ou expansion `${VAR}` dans les properties du produit) ;
-- `<release>.cue` + `contracts.cue` : bindings résolus, validés par unification contre
-  les schémas CUE des contrats (générés depuis `catalog/contracts/*.yaml`), et les
-  values — la source canonique CUE d'où `cue export` régénère le YAML.
-
-```sh
-python3 tools/compile_platform.py [platform ...]   # compile (défaut: toutes les platforms de platforms/)
-python3 tools/compile_platform.py --check           # échoue si generated/ n'est pas à jour
-
-# validation CUE des bindings contre les contrats, et re-génération des values
-cue vet ./generated/<platform>
-cue export ./generated/<platform> -e <release>.values --out yaml | diff - generated/<platform>/<release>-values.yaml
-
-# rendu de smoke-test d'un chart avec ses values générées
-helm template <release> ./charts/<chart> -n <namespace> -f generated/<platform>/<release>-values.yaml
-
-# tests unitaires du moteur
-python3 -m unittest discover -s tests
-```
-
-Conventions de nommage : le Secret d'un binding est `okdp-bind-<release>-<slot>`
-(DNS-1123), avec les clés du contrat (ex. `access-key-id`, `secret-access-key` pour
-`s3-access`) ; les endpoints fournisseurs sont calculés depuis release + namespace
-(ex. `http://<release>.<ns>.svc.cluster.local:8333` pour le S3 de SeaweedFS,
-`thrift://<release>.<ns>.svc.cluster.local:9083` pour Hive Metastore,
-`<release>-rw.<ns>.svc.cluster.local:5432` pour CloudNativePG).
-
-Pour ajouter un service : créer `templates/<templateFile>.py` avec une fonction
-`render(ctx)` et renseigner `spec.templateFile` dans `catalog/services/<service>.yaml`.
