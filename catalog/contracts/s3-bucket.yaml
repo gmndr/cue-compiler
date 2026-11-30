@@ -1,0 +1,29 @@
+apiVersion: okdp.io/v1alpha1
+kind: Contract
+metadata:
+  name: s3-bucket
+  version: 2.0.0
+  description: An S3 bucket (and optional prefix).
+spec:
+  claim:
+    type: object
+    additionalProperties: false
+    properties:
+      bucket: { type: string, pattern: "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$" }
+      prefix: { type: string, pattern: "^([a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*)*)?$", default: "" }
+      access: { type: string, enum: [read, readwrite], default: readwrite }
+  binding:
+    type: object
+    additionalProperties: false
+    required: [access, endpoint, region, pathStyle, bucket, prefix]
+    properties:
+      access: { type: string, enum: [read, readwrite], default: readwrite }
+      endpoint: { type: string }
+      region: { type: string, default: us-east-1 }
+      pathStyle: { type: boolean, default: true }
+      bucket: { type: string }
+      prefix: { type: string, default: "" }
+  secret:
+    bindingType: s3
+    required: [access-key-id, secret-access-key]
+    optional: []

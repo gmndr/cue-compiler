@@ -1,0 +1,16 @@
+apiVersion: okdp.io/v1alpha1
+kind: Contract
+metadata:
+  name: hive-metastore
+  version: 2.0.0
+  description: A Hive Metastore Thrift endpoint.
+spec:
+  claim: { type: object, additionalProperties: false, properties: {} }
+  binding:
+    type: object
+    additionalProperties: false
+    required: [warehouse, thriftUri]
+    properties:
+      warehouse: { type: string }
+      thriftUri: { type: string, pattern: "^thrift://" }
+  secret: { bindingType: hive-metastore, required: [], optional: [] }

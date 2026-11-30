@@ -1,0 +1,21 @@
+# Filled by the composition engine. No defaults hide a missing input.
+mode: tenant              # tenant (CNPG) | external-tenant
+binding:
+  secretName: ""          # okdp-bind-<consumer>-<slot>
+  contract: postgresql-database
+  bindingType: postgresql
+  consumer: ""
+  slot: ""
+  provider: ""
+  values: {}              # host, port, database, sslMode, uri, jdbcUrl, sqlalchemyUrl, technology
+role: ""
+privileges: owner
+reclaimPolicy: retain
+cnpg:
+  clusterName: ""
+  namespace: ""           # namespace of the CNPG cluster (provider namespace)
+external:
+  adminSecretName: ""     # Secret with username/password of an admin role on the external server
+  image: postgres:16-alpine
+probe:
+  image: postgres:16-alpine

@@ -1,0 +1,20 @@
+apiVersion: okdp.io/v1alpha1
+kind: ServiceDefinition
+metadata:
+  name: jupyterhub
+  version: 4.3.3-1.0.0
+  description: "Multi-user notebooks (upstream z2jh chart, unmodified). Parameters: serviceAccount (the notebook pods' ServiceAccount, e.g. spark from spark-rbac; none by default)."
+spec:
+  chart: { repository: https://hub.jupyter.org/helm-chart/, name: jupyterhub, version: 4.3.3 }
+  connections:
+    hubDb:
+      contracts: { postgresql-database, mysql-database }
+    storage:
+      contracts: { s3-bucket }
+    storageAccess:
+      contracts: { s3-access }
+    catalog:
+      contracts: { iceberg-rest-catalog: { access: readwrite } }  # overrides the contract's defaults
+    identity:
+      contracts: { oidc-client: { redirectPaths: [ /hub/oauth_callback ], serviceAccount: true } }  # overrides the contract's defaults
+  templateFile: jupyterhub

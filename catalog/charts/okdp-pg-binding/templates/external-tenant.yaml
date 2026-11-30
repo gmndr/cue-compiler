@@ -1,0 +1,68 @@
+{{- if eq .Values.mode "external-tenant" }}
+{{- include "okdp.requireBinding" . }}
+{{- if not .Values.role }}{{ fail "role is required" }}{{ end }}
+{{- if not .Values.external.adminSecretName }}{{ fail "external.adminSecretName is required in external-tenant mode" }}{{ end }}
+{{- $b := .Values.binding }}
+{{- $v := $b.values }}
+# Binding Secret generated in the consumer namespace (password created once, never in Git).
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  name: {{ $b.secretName }}
+  labels: {{- include "okdp.bindingLabels" . | nindent 4 }}
+spec: { length: 32, digits: 6, symbols: 0, noUpper: false, allowRepeat: true }
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: {{ $b.secretName }}
+  labels: {{- include "okdp.bindingLabels" . | nindent 4 }}
+spec:
+  refreshPolicy: CreatedOnce
+  target:
+    name: {{ $b.secretName }}
+    creationPolicy: Owner
+    template:
+      metadata:
+        labels: {{- include "okdp.bindingLabels" . | nindent 10 }}
+      data:
+        {{- include "okdp.bindingData" . | nindent 8 }}
+        username: {{ .Values.role | quote }}
+        password: {{ "{{ .password }}" | quote }}
+  dataFrom:
+    - sourceRef:
+        generatorRef: { apiVersion: generators.external-secrets.io/v1alpha1, kind: Password, name: {{ $b.secretName }} }
+---
+# Idempotent: safe to re-run on every upgrade. Never drops anything.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ printf "%s-%s" $b.secretName (include "okdp.hash" .) }}
+  labels: {{- include "okdp.bindingLabels" . | nindent 4 }}
+spec:
+  backoffLimit: 10
+  ttlSecondsAfterFinished: 3600
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: provision
+          image: {{ .Values.external.image }}
+          env:
+            - { name: PGHOST, value: {{ $v.host | quote }} }
+            - { name: PGPORT, value: {{ $v.port | quote }} }
+            - { name: PGSSLMODE, value: {{ $v.sslMode | quote }} }
+            - { name: PGUSER, valueFrom: { secretKeyRef: { name: {{ .Values.external.adminSecretName }}, key: username } } }
+            - { name: PGPASSWORD, valueFrom: { secretKeyRef: { name: {{ .Values.external.adminSecretName }}, key: password } } }
+            - { name: ROLE_PASSWORD, valueFrom: { secretKeyRef: { name: {{ $b.secretName }}, key: password } } }
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              psql -v ON_ERROR_STOP=1 -d postgres -v pw="$ROLE_PASSWORD" <<'SQL'
+              SELECT format('CREATE ROLE %I LOGIN', {{ .Values.role | squote }})
+                WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = {{ .Values.role | squote }})\gexec
+              ALTER ROLE {{ .Values.role | quote }} WITH LOGIN PASSWORD :'pw';
+              SELECT format('CREATE DATABASE %I OWNER %I', {{ $v.database | squote }}, {{ .Values.role | squote }})
+                WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = {{ $v.database | squote }})\gexec
+              SQL
+{{- end }}

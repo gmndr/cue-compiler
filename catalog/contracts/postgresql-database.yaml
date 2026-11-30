@@ -1,0 +1,26 @@
+apiVersion: okdp.io/v1alpha1
+kind: Contract
+metadata:
+  name: postgresql-database
+  version: 2.0.0
+  description: A PostgreSQL database and a login role dedicated to one consumer slot.
+spec:
+  claim:
+    type: object
+    additionalProperties: false
+    properties:
+      database: { type: string, pattern: "^[a-z_][a-z0-9_]{0,62}$" }
+      privileges: { type: string, enum: [owner, readwrite, readonly], default: owner }
+  binding:
+    type: object
+    additionalProperties: false
+    required: [host, port, database, sslMode]
+    properties:
+      host: { type: string }
+      port: { type: integer, default: 5432 }
+      database: { type: string }
+      sslMode: { type: string, enum: [disable, prefer, require, verify-full], default: prefer }
+  secret:
+    bindingType: postgresql
+    required: [username, password]
+    optional: []

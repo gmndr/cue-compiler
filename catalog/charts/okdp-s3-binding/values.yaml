@@ -1,0 +1,15 @@
+# Filled by the composition engine. No defaults hide a missing input.
+binding:
+  secretName: ""
+  contract: s3-bucket
+  bindingType: s3
+  consumer: ""
+  slot: ""
+  provider: ""
+  values: {}              # endpoint, region, pathStyle, bucket, prefix, access, rootUri, technology
+seaweedfs:
+  master: ""              # <host>:9333 of the SeaweedFS master (weed shell)
+identity: ""              # SeaweedFS identity name (one per binding)
+images:
+  weed: chrislusf/seaweedfs:4.17
+  probe: curlimages/curl:8.11.1

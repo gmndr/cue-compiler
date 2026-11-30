@@ -1,0 +1,20 @@
+apiVersion: okdp.io/v1alpha1
+kind: ServiceDefinition
+metadata:
+  name: trino
+  version: 1.42.1-1.0.0
+  description: "Trino (upstream trinodb chart, image 480). One catalog per connected table catalog, its storage from catalogStorage.<same key>. Components: secrets (internal shared secret) then server. Parameters: workers (0 = coordinator only)."
+spec:
+  chart: { repository: https://trinodb.github.io/charts, name: trino, version: 1.42.1 }
+  dependencies: [ eso ]
+  connections:
+    catalog:
+      contracts: { hive-metastore, iceberg-rest-catalog: { access: readwrite } }  # overrides the contract's defaults
+    catalogStorage:
+      contracts: { s3-bucket }
+    catalogStorageAccess:
+      contracts: { s3-access }
+    identity:
+      contracts: { oidc-client : { redirectPaths: [/oauth2/callback], serviceAccount: true } }  # overrides the contract's defaults
+  provisioners: { trino }
+  templateFile: trino

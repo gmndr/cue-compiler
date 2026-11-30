@@ -1,0 +1,43 @@
+{{- if eq .Values.mode "tenant" }}
+{{- include "okdp.requireBinding" . }}
+{{- if not .Values.role }}{{ fail "role is required" }}{{ end }}
+{{- if not .Values.cnpg.clusterName }}{{ fail "cnpg.clusterName is required in tenant mode" }}{{ end }}
+{{- if ne .Values.privileges "owner" }}{{ fail "cnpg tenant provisioner only supports privileges=owner" }}{{ end }}
+{{- $pns := .Values.cnpg.namespace | default .Release.Namespace }}
+{{- $src := include "okdp.srcName" . }}
+# Provider side (namespace of the CNPG cluster): generated role password + standalone CNPG objects
+# (CNPG >= 1.30); the provider's Cluster spec is never edited.
+{{ include "okdp.generatedSource" (dict "root" . "ns" $pns "type" "kubernetes.io/basic-auth" "data" (printf "username: %q\npassword: %q" .Values.role "{{ .password }}")) }}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: DatabaseRole
+metadata:
+  name: {{ $src }}
+  namespace: {{ $pns }}
+  labels: {{- include "okdp.bindingLabels" . | nindent 4 }}
+spec:
+  cluster: { name: {{ .Values.cnpg.clusterName }} }
+  name: {{ .Values.role }}
+  ensure: present
+  login: true
+  passwordSecret: { name: {{ $src }} }
+  databaseRoleReclaimPolicy: {{ .Values.reclaimPolicy }}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: {{ $src }}
+  namespace: {{ $pns }}
+  labels: {{- include "okdp.bindingLabels" . | nindent 4 }}
+spec:
+  cluster: { name: {{ .Values.cnpg.clusterName }} }
+  name: {{ .Values.binding.values.database }}
+  owner: {{ .Values.role }}
+  ensure: present
+  databaseReclaimPolicy: {{ .Values.reclaimPolicy }}
+---
+# Consumer side: the binding Secret, copied from the provider side (works in the same namespace too)
+{{ include "okdp.copyStore" (dict "root" . "ns" $pns) }}
+---
+{{ include "okdp.bindingFromSource" (dict "root" . "keys" (list "username" "password")) }}
+{{- end }}

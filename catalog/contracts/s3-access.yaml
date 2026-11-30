@@ -1,0 +1,35 @@
+apiVersion: okdp.io/v1alpha1
+kind: Contract
+metadata:
+  name: s3-access
+  version: 2.0.0
+  description: An S3 access key dedicated to one consumer slot.
+spec:
+  claim:
+    type: object
+    additionalProperties: false
+    required: [bucket]
+    properties:
+      bucket: { type: string, pattern: "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$" }
+      access: { type: string, enum: [read, readwrite], default: readwrite }
+  binding:
+    type: object
+    additionalProperties: false
+    required: [access, accessKeyIdSecretRef, secretAccessKeySecretRef]
+    properties:
+      bucket: { type: string }
+      access: { type: string, enum: [read, readwrite], default: readwrite }
+      accessKeyIdSecretRef:  # https://kubernetes.io/docs/reference/kubernetes-api/core/pod-v1/#SecretKeySelector
+        type: object
+        additionalProperties: false
+        required: [name, key]
+        properties:
+          name: { type: string }
+          key: { type: string }
+      secretAccessKeySecretRef:  # https://kubernetes.io/docs/reference/kubernetes-api/core/pod-v1/#SecretKeySelector
+        type: object
+        additionalProperties: false
+        required: [name, key]
+        properties:
+          name: { type: string }
+          key: { type: string }

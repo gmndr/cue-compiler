@@ -1,0 +1,17 @@
+apiVersion: okdp.io/v1alpha1
+kind: ProvisionerSet
+metadata:
+  name: s3-bucket
+spec:
+  contract: s3-bucket
+  provisioners:
+    - name: seaweedfs-tenant     # bucket (+ prefix) and an identity limited to it, on an OKDP SeaweedFS
+      provider: service/seaweedfs
+      modes: [tenant]
+      chart: { path: charts/okdp-s3-binding, name: okdp-s3-binding, version: 0.1.0 }
+      capabilities: [eso]
+    - name: existing             # bind to a tenant that already exists (secret store entry)
+      provider: any
+      modes: [existing]
+      chart: { path: charts/okdp-existing-binding, name: okdp-existing-binding, version: 0.1.0 }
+      capabilities: [eso]

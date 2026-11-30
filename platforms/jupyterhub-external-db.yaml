@@ -1,0 +1,25 @@
+# Parcours d'intégration : JupyterHub avec base de données externe
+#
+# Dans mon environnement okdp-demo, je veux un JupyterHub connecté à une base de données externe (qui n'existe pas, c'est un exemple).
+apiVersion: okdp.io/v1alpha1
+kind: Platform
+metadata:
+  name: jupyterhub-external-db
+  description: JupyterHub gets an external database.
+spec:
+  type: monoNamespace
+  namespace: okdp-demo
+  connections:
+    external-db:
+      contract: postgresql-database
+      properties:
+        host: external-db
+        port: 5432
+        database: jupyterhub
+        # TODO: il manque des properties, à voir après refactor des contrats
+  releases:
+    eso: { service: external-secrets }
+    hub:
+      service: jupyterhub
+      connections:
+        hubDb: { connectionRef: external-db }

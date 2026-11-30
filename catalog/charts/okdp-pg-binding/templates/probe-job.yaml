@@ -1,0 +1,28 @@
+{{- $b := .Values.binding }}
+# Contract guarantee as a readiness gate, portable to every target:
+# Helm --wait-for-jobs, Flux (kstatus) and Argo CD all wait for a Job to complete.
+# Completes only when the binding credentials authenticate against host:port/database.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ printf "%s-probe-%s" $b.secretName (include "okdp.hash" .) }}
+  labels: {{- include "okdp.bindingLabels" . | nindent 4 }}
+spec:
+  backoffLimit: 60
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels: {{- include "okdp.bindingLabels" . | nindent 8 }}
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: probe
+          image: {{ .Values.probe.image }}
+          env:
+            - { name: PGHOST, valueFrom: { secretKeyRef: { name: {{ $b.secretName }}, key: host } } }
+            - { name: PGPORT, valueFrom: { secretKeyRef: { name: {{ $b.secretName }}, key: port } } }
+            - { name: PGDATABASE, valueFrom: { secretKeyRef: { name: {{ $b.secretName }}, key: database } } }
+            - { name: PGSSLMODE, valueFrom: { secretKeyRef: { name: {{ $b.secretName }}, key: sslMode } } }
+            - { name: PGUSER, valueFrom: { secretKeyRef: { name: {{ $b.secretName }}, key: username } } }
+            - { name: PGPASSWORD, valueFrom: { secretKeyRef: { name: {{ $b.secretName }}, key: password } } }
+          command: ["psql", "-v", "ON_ERROR_STOP=1", "-tAc", "select current_user, current_database()"]
