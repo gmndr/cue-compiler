@@ -1,0 +1,10 @@
+apiVersion: okdp.io/v1alpha1
+kind: ServiceDefinition
+metadata:
+  name: seaweedfs
+  version: 4.17.0-1.0.0
+  description: "SeaweedFS object store (upstream chart, all-in-one mode for small clusters). S3 auth is enabled by the first identity a provisioner adds. Parameters: storageSize (2Gi)."
+spec:
+  chart: { repository: https://seaweedfs.github.io/seaweedfs/helm, name: seaweedfs, version: 4.17.0 }
+  provisioners: { s3-bucket, s3-access }
+  templateFile: seaweedfs

@@ -1,0 +1,5 @@
+apiVersion: v2
+name: okdp-pg-binding
+description: OKDP provisioner for the postgresql-database contract (tenant on CNPG, possibly in another namespace; tenant on an external server).
+type: application
+version: 0.3.0

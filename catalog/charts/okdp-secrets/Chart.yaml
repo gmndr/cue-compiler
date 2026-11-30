@@ -1,0 +1,5 @@
+apiVersion: v2
+name: okdp-secrets
+description: "OKDP platform chart - Secrets generated in-cluster (ESO Password generator, created once). Each key is a lower-case hex string of the requested length (at most 64), or the base64 encoding of that string when the key is given as { length: N, encoding: base64 }."
+type: application
+version: 0.2.0

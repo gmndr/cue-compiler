@@ -1,0 +1,11 @@
+apiVersion: okdp.io/v1alpha1
+kind: ServiceDefinition
+metadata:
+  name: postgresql-cnpg
+  version: 0.9.0-1.0.0
+  description: "A PostgreSQL cluster managed by CloudNativePG (upstream cnpg/cluster chart). Parameters: instances (1), storageSize (1Gi)."
+spec:
+  chart: { repository: https://cloudnative-pg.github.io/charts, name: cluster, version: 0.9.0 }
+  dependencies: [ cnpg ]
+  provisioners: { postgresql-database }
+  templateFile: postgresql-cnpg

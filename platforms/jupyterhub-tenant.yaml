@@ -1,0 +1,22 @@
+# Parcours d'intégration : JupyterHub
+#
+# Dans mon environnement okdp-demo, je veux un JupyterHub.
+# JupyterHub a besoin d'une base de données pour ses données internes (utilisateurs, sessions).
+# Je ne veux pas lui dédier un serveur : je veux qu'il ait sa base et son compte dans un
+# PostgreSQL partagé de la plateforme.
+apiVersion: okdp.io/v1alpha1
+kind: Platform
+metadata:
+  name: jupyterhub-tenant
+  description: JupyterHub gets a database and a role inside a shared OKDP PostgreSQL cluster.
+spec:
+  type: monoNamespace
+  namespace: okdp-demo
+  releases:
+    cnpg-operator: { service: cloudnative-pg }
+    eso: { service: external-secrets }
+    pg: { service: postgresql-cnpg, parameters: { instances: 1, storageSize: 1Gi } }
+    hub:
+      service: jupyterhub
+      connections:
+        hubDb: { claim: { contract: postgresql-database, provisioner: pg, values: { database: jupyterhub } } }

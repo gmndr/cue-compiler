@@ -1,0 +1,2 @@
+# Filled by the value mapping of the owning service.
+secrets: []               # - { name: <Secret name>, keys: { <key>: <length 1..64> | { length: <1..64>, encoding: hex|base64 } } }

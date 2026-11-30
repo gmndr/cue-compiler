@@ -1,0 +1,39 @@
+# Parcours d'intégration : Trino
+#
+# Dans mon environnement okdp-demo, je veux un Trino pour interroger en SQL des tables Hive.
+# Trino a besoin de deux choses : un catalogue de tables (Hive Metastore), qui lui dit quelles
+# tables existent et où sont leurs fichiers, et un accès au stockage objet (S3) où ces fichiers
+# sont rangés.
+# Je veux que Trino utilise le Hive Metastore de la plateforme, et qu'il reçoive son propre
+# accès au bucket « hive » du stockage S3 de la plateforme.
+# Le Hive Metastore lui-même a besoin d'une base, dans le PostgreSQL de la plateforme, et du
+# même bucket, où il range les tables.
+apiVersion: okdp.io/v1alpha1
+kind: Platform
+metadata:
+  name: trino-tenant
+  description: Trino reads Hive tables through a shared Hive Metastore and gets access to a shared "hive" bucket of a shared S3 store.
+spec:
+  type: monoNamespace
+  namespace: okdp-demo
+  claims:
+    # Partage d'un bucket pour les releases "hive" et "trino" fourni par la release "s3"
+    hive-bucket: { contract: s3-bucket, provisioner: s3, values: { bucket: hive } }
+  releases:
+    cnpg-operator: { service: cloudnative-pg }
+    eso: { service: external-secrets }
+    pg: { service: postgresql-cnpg, parameters: { instances: 1, storageSize: 1Gi } }
+    s3: { service: seaweedfs, parameters: { storageSize: 2Gi } }
+    hive:
+      service: hive-metastore
+      connections:
+        db: { claim: { contract: postgresql-database, provisioner: pg } }
+        warehouse: { claimRef: hive-bucket }
+        warehouseAccess: { claim: { contract: s3-access, provisioner: s3, values: { bucket: hive } } }
+    trino:
+      service: trino
+      parameters: { workers: 0 }
+      connections:
+        catalog: { claim: { contract: hive-metastore, provisioner: hive } }
+        catalogStorage: { claimRef: hive-bucket }
+        catalogStorageAccess: { claim: { contract: s3-access, provisioner: s3, values: { bucket: hive } } }

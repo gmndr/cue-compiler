@@ -1,0 +1,22 @@
+apiVersion: okdp.io/v1alpha1
+kind: ProvisionerSet
+metadata:
+  name: postgresql-database
+spec:
+  contract: postgresql-database
+  provisioners:
+    - name: cnpg-tenant          # DB + role inside an OKDP-managed CNPG cluster (also used after "dedicated")
+      provider: service/postgresql-cnpg
+      modes: [tenant, dedicated]
+      chart: { path: charts/okdp-pg-binding, name: okdp-pg-binding, version: 0.3.0 }
+      capabilities: [cnpg, eso]
+    - name: pg-external-tenant   # DB + role created on a customer-managed server with an admin Secret
+      provider: external/postgresql-server
+      modes: [tenant]
+      chart: { path: charts/okdp-pg-binding, name: okdp-pg-binding, version: 0.3.0 }
+      capabilities: [eso]
+    - name: existing             # bind to a tenant that already exists (secret store entry)
+      provider: any
+      modes: [existing]
+      chart: { path: charts/okdp-existing-binding, name: okdp-existing-binding, version: 0.1.0 }
+      capabilities: [eso]

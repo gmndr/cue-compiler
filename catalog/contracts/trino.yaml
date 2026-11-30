@@ -1,0 +1,17 @@
+apiVersion: okdp.io/v1alpha1
+kind: Contract
+metadata:
+  name: trino
+  version: 1.0.0
+  description: A Trino coordinator endpoint and the catalogs it serves.
+spec:
+  claim: { type: object, additionalProperties: false, properties: {} }
+  binding:
+    type: object
+    additionalProperties: false
+    required: [host, port, catalogs]
+    properties:
+      host: { type: string }
+      port: { type: integer, default: 8080 }
+      catalogs: { type: array, items: { type: string } }
+  secret: { bindingType: trino, required: [], optional: [username, password] }

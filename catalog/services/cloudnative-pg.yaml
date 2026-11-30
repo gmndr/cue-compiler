@@ -1,0 +1,9 @@
+apiVersion: okdp.io/v1alpha1
+kind: ServiceDefinition
+metadata:
+  name: cloudnative-pg
+  version: 0.29.1-1.0.0
+  description: "CloudNativePG operator (API capability cnpg)."
+spec:
+  chart: { repository: https://cloudnative-pg.github.io/charts, name: cloudnative-pg, version: 0.29.1 }
+  roles: [ cnpg ]

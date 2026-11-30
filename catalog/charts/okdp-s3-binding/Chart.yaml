@@ -1,0 +1,5 @@
+apiVersion: v2
+name: okdp-s3-binding
+description: OKDP provisioner for the s3-bucket contract on an OKDP SeaweedFS (tenant) - bucket, optional prefix, an identity limited to the bucket.
+type: application
+version: 0.1.0

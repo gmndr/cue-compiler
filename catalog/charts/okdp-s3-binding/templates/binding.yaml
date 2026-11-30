@@ -1,0 +1,109 @@
+{{- include "okdp.requireBinding" . }}
+{{- if not .Values.seaweedfs.master }}{{ fail "seaweedfs.master is required" }}{{ end }}
+{{- if not .Values.identity }}{{ fail "identity is required" }}{{ end }}
+{{- $b := .Values.binding }}
+{{- $v := $b.values }}
+# The binding Secret: access key and secret generated in-cluster (created once, never in Git).
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  name: {{ $b.secretName }}
+  labels: {{- include "okdp.bindingLabels" . | nindent 4 }}
+spec: { length: 32, digits: 6, symbols: 0, noUpper: false, allowRepeat: true }
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: {{ $b.secretName }}
+  labels: {{- include "okdp.bindingLabels" . | nindent 4 }}
+spec:
+  refreshPolicy: CreatedOnce
+  target:
+    name: {{ $b.secretName }}
+    creationPolicy: Owner
+    template:
+      metadata:
+        labels: {{- include "okdp.bindingLabels" . | nindent 10 }}
+      data:
+        {{- include "okdp.bindingData" . | nindent 8 }}
+        access-key-id: {{ "OKDP{{ printf \"%s/access-key-id\" .password | sha256sum | trunc 16 | upper }}" | quote }}
+        secret-access-key: {{ "{{ printf \"%s/secret-access-key\" .password | sha256sum | trunc 40 }}" | quote }}
+  dataFrom:
+    - sourceRef:
+        generatorRef: { apiVersion: generators.external-secrets.io/v1alpha1, kind: Password, name: {{ $b.secretName }} }
+---
+# Idempotent provisioning: bucket, prefix directory, identity limited to the bucket. Re-applies the
+# identity until the store reports it (identity updates are read-modify-write on the filer).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ printf "%s-%s" $b.secretName (include "okdp.hash" .) }}
+  labels: {{- include "okdp.bindingLabels" . | nindent 4 }}
+spec:
+  backoffLimit: 20
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels: {{- include "okdp.bindingLabels" . | nindent 8 }}
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: provision
+          image: {{ .Values.images.weed }}
+          env:
+            - { name: MASTER, value: {{ .Values.seaweedfs.master | quote }} }
+            - { name: BUCKET, value: {{ $v.bucket | quote }} }
+            - { name: PREFIX, value: {{ $v.prefix | quote }} }
+            - { name: IDENTITY, value: {{ .Values.identity | quote }} }
+            - { name: ACTIONS, value: {{ if eq $v.access "read" }}{{ printf "Read:%s,List:%s" $v.bucket $v.bucket | quote }}{{ else }}{{ printf "Read:%s,Write:%s,List:%s,Tagging:%s" $v.bucket $v.bucket $v.bucket $v.bucket | quote }}{{ end }} }
+            - { name: AK, valueFrom: { secretKeyRef: { name: {{ $b.secretName }}, key: access-key-id } } }
+            - { name: SK, valueFrom: { secretKeyRef: { name: {{ $b.secretName }}, key: secret-access-key } } }
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -u
+              sh_() { echo "$1" | weed shell -master="$MASTER" 2>&1; }
+              if ! sh_ "s3.bucket.list" | grep -qw "$BUCKET"; then sh_ "s3.bucket.create -name $BUCKET"; fi
+              sh_ "s3.bucket.list" | grep -qw "$BUCKET" || { echo "bucket $BUCKET missing"; exit 1; }
+              [ -n "$PREFIX" ] && sh_ "fs.mkdir /buckets/$BUCKET/$PREFIX" >/dev/null
+              for i in $(seq 1 20); do
+                sh_ "s3.configure -user=$IDENTITY -access_key=$AK -secret_key=$SK -actions=$ACTIONS -apply" >/dev/null
+                sleep 2
+                if sh_ "s3.configure" | grep -q "\"$AK\""; then echo "identity $IDENTITY: $ACTIONS"; exit 0; fi
+                echo "identity not visible yet, re-applying"; sleep $((i % 5 + 1))
+              done
+              exit 1
+---
+# Contract guarantee as a readiness gate: the binding key lists the bucket (and, for readwrite,
+# writes the prefix marker that Hadoop-style readers need).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ printf "%s-probe-%s" $b.secretName (include "okdp.hash" .) }}
+  labels: {{- include "okdp.bindingLabels" . | nindent 4 }}
+spec:
+  backoffLimit: 60
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels: {{- include "okdp.bindingLabels" . | nindent 8 }}
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: probe
+          image: {{ .Values.images.probe }}
+          env:
+            - { name: EP, valueFrom: { secretKeyRef: { name: {{ $b.secretName }}, key: endpoint } } }
+            - { name: REGION, valueFrom: { secretKeyRef: { name: {{ $b.secretName }}, key: region } } }
+            - { name: BUCKET, valueFrom: { secretKeyRef: { name: {{ $b.secretName }}, key: bucket } } }
+            - { name: PREFIX, valueFrom: { secretKeyRef: { name: {{ $b.secretName }}, key: prefix } } }
+            - { name: ACCESS, valueFrom: { secretKeyRef: { name: {{ $b.secretName }}, key: access } } }
+            - { name: AK, valueFrom: { secretKeyRef: { name: {{ $b.secretName }}, key: access-key-id } } }
+            - { name: SK, valueFrom: { secretKeyRef: { name: {{ $b.secretName }}, key: secret-access-key } } }
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              c() { curl -sf -o /dev/null --aws-sigv4 "aws:amz:$REGION:s3" --user "$AK:$SK" "$@"; }
+              c "$EP/$BUCKET?list-type=2&max-keys=1"
+              if [ "$ACCESS" = readwrite ] && [ -n "$PREFIX" ]; then c -X PUT --data-binary '' "$EP/$BUCKET/$PREFIX/"; fi
+              echo "s3://$BUCKET/$PREFIX reachable with the binding key ($ACCESS)"
