@@ -32,10 +32,6 @@ trino-cue/cue/
     └── identifiants/               # identifiants / secrets (à surcharger par env)
 trino-cue/generated/trino-values.yaml   # values surchargées générées (official + dev)
 generated/<platform>/               # values générées par le compilateur (voir ci-dessous)
-└── trino-tenant/
-    ├── contracts.cue               #   schémas CUE des contrats utilisés (depuis catalog/contracts/)
-    ├── trino.cue                   #   bindings résolus (unifiés aux schémas) + values
-    └── trino-values.yaml           #   values Helm minimales de la release trino
 tests/                              # tests unitaires du compilateur
 ```
 
@@ -115,46 +111,50 @@ Version de langage CUE épinglée : `v0.9.0` (compatible cue >= v0.9).
 ## Compiler une platform (génération des values depuis platforms/ + catalog/)
 
 `tools/compile_platform.py` lit une platform `platforms/<name>.yaml` et le `catalog/`
-(services, contracts, provisioners), résout les `claims`/`connections` de chaque release
-en *bindings* conformes aux contrats (endpoints du provisioner, `thriftUri`, références
-de Secrets), puis fait produire les values du chart par le template du service
-(`templates/<spec.templateFile>.py`, actuellement uniquement `trino`).
+(services, contracts, provisioners), résout les `claims`/`claimRef`/`connectionRef` de
+chaque release en *bindings* conformes aux contrats (endpoints calculés depuis le
+provisioner, références de Secrets — jamais de données en clair), valide claims et
+bindings contre les contrats, puis fait produire les values du chart par le **template
+du service** : `templates/<spec.templateFile>.py`, la fonction `render(ctx)` reçoit
+`release`, `namespace`, `parameters`, `connections` (bindings résolus), `chart` et
+`chart_defaults`.
 
-Seules les releases dont le service a un template implémenté produisent des values ; les
-dépendances (SeaweedFS, Hive Metastore, PostgreSQL, ESO, ...) sont traitées à part —
-seules les données nécessaires pour s'y connecter figurent dans les values générées.
+Seules les releases dont le service a un template implémenté produisent des values ;
+les autres (dépendances : SeaweedFS, Hive Metastore, PostgreSQL, ESO, ...) sont
+traitées à part — seules les données nécessaires pour s'y connecter figurent dans
+les values générées.
 
 Sous `generated/<platform>/` :
 
 - `<release>-values.yaml` : values Helm **minimales** du chart upstream de la release
   (uniquement les valeurs surchargées) ; **aucune donnée secrète en clair**, les
-  identifiants n'y figurent que comme références (`env[].valueFrom.secretKeyRef`,
-  ou expansion `${VAR}` côté Trino pour `internal-communication.shared-secret` et
-  `hive.s3.aws-access-key`/`hive.s3.aws-secret-key`) ;
+  identifiants n'y figurent que comme références de Secrets Kubernetes
+  (`valueFrom.secretKeyRef`, ou expansion `${VAR}` dans les properties du produit) ;
 - `<release>.cue` + `contracts.cue` : bindings résolus, validés par unification contre
-  les schémas CUE des contrats (`cue vet`), et les values (source canonique CUE).
+  les schémas CUE des contrats (générés depuis `catalog/contracts/*.yaml`), et les
+  values — la source canonique CUE d'où `cue export` régénère le YAML.
 
 ```sh
-python3 tools/compile_platform.py                 # compile toutes les platforms de platforms/
-python3 tools/compile_platform.py trino-tenant    # une seule platform
-python3 tools/compile_platform.py --check         # échoue si generated/ n'est pas à jour
+python3 tools/compile_platform.py [platform ...]   # compile (défaut: toutes les platforms de platforms/)
+python3 tools/compile_platform.py --check           # échoue si generated/ n'est pas à jour
 
 # validation CUE des bindings contre les contrats, et re-génération des values
-cue vet ./generated/trino-tenant
-cue export ./generated/trino-tenant -e trino.values --out yaml | diff - generated/trino-tenant/trino-values.yaml
+cue vet ./generated/<platform>
+cue export ./generated/<platform> -e <release>.values --out yaml | diff - generated/<platform>/<release>-values.yaml
 
-# rendu de smoke-test du chart avec les values générées
-helm template trino ./charts/trino -n okdp-demo -f generated/trino-tenant/trino-values.yaml
+# rendu de smoke-test d'un chart avec ses values générées
+helm template <release> ./charts/<chart> -n <namespace> -f generated/<platform>/<release>-values.yaml
 
-# tests unitaires
+# tests unitaires du moteur
 python3 -m unittest discover -s tests
 ```
 
 Conventions de nommage : le Secret d'un binding est `okdp-bind-<release>-<slot>`
-(DNS-1123, ex. `okdp-bind-trino-catalogstorageaccess`), avec les clés du contrat
-(ex. `access-key-id`, `secret-access-key`) ; le secret interne du service trino est
-référencé via `okdp-bind-<release>-internal` (clé `shared-secret`).
+(DNS-1123), avec les clés du contrat (ex. `access-key-id`, `secret-access-key` pour
+`s3-access`) ; les endpoints fournisseurs sont calculés depuis release + namespace
+(ex. `http://<release>.<ns>.svc.cluster.local:8333` pour le S3 de SeaweedFS,
+`thrift://<release>.<ns>.svc.cluster.local:9083` pour Hive Metastore,
+`<release>-rw.<ns>.svc.cluster.local:5432` pour CloudNativePG).
 
 Pour ajouter un service : créer `templates/<templateFile>.py` avec une fonction
-`render(ctx)` recevant `parameters`, `connections` (bindings résolus) et
-`chart_defaults`, et renseigner `spec.templateFile` dans `catalog/services/<service>.yaml`.
+`render(ctx)` et renseigner `spec.templateFile` dans `catalog/services/<service>.yaml`.

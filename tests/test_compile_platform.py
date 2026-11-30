@@ -1,14 +1,63 @@
-import json
 import shutil
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+import yaml
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "tools"))
 
 import compile_platform as cp
+
+FIXTURE_SERVICE = """
+apiVersion: okdp.io/v1alpha1
+kind: ServiceDefinition
+metadata:
+  name: fixture
+spec:
+  chart: { name: fixture, version: 0.0.0 }
+  templateFile: fixture
+"""
+
+FIXTURE_PLATFORM = """
+apiVersion: okdp.io/v1alpha1
+kind: Platform
+metadata:
+  name: fixture
+spec:
+  type: monoNamespace
+  namespace: test-ns
+  claims:
+    data-bucket: { contract: s3-bucket, provisioner: s3, values: { bucket: data } }
+  releases:
+    s3: { service: seaweedfs }
+    app:
+      service: fixture
+      parameters: { workers: 3 }
+      connections:
+        storage: { claimRef: data-bucket }
+"""
+
+FIXTURE_TEMPLATE = '''def render(ctx):
+    storage = ctx["connections"]["storage"]["binding"]
+    return {
+        "server": {"workers": ctx["parameters"]["workers"]},
+        "storage": {"endpoint": storage["endpoint"], "bucket": storage["bucket"]},
+    }
+'''
+
+
+def make_fixture_root(td: str) -> Path:
+    root = Path(td)
+    shutil.copytree(REPO_ROOT / "catalog", root / "catalog")
+    (root / "catalog/services/fixture.yaml").write_text(FIXTURE_SERVICE, encoding="utf-8")
+    (root / "platforms").mkdir()
+    (root / "platforms/fixture.yaml").write_text(FIXTURE_PLATFORM, encoding="utf-8")
+    (root / "templates").mkdir()
+    (root / "templates/fixture.py").write_text(FIXTURE_TEMPLATE, encoding="utf-8")
+    return root
 
 
 class TestBindingSecretName(unittest.TestCase):
@@ -39,122 +88,86 @@ class TestSchemaValidation(unittest.TestCase):
         cp.validate_schema({"bucket": "Bad_Bucket"}, contract["spec"]["claim"], "c", errors)
         self.assertTrue(errors)
 
+    def test_schema_struct_cue(self):
+        contract = cp.load_yaml(REPO_ROOT / "catalog/contracts/hive-metastore.yaml")
+        cue = cp.schema_struct_cue(contract["spec"]["binding"])
+        self.assertIn("warehouse: string", cue)
+        self.assertIn('thriftUri: string =~ "^thrift://"', cue)
 
-class TestCompileTrinoTenant(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.compiler = cp.Compiler(REPO_ROOT)
-        cls.compiled = cls.compiler.compile_platform("trino-tenant")
 
-    def test_only_trino_has_template(self):
-        self.assertEqual(set(self.compiled["releases"]), {"trino"})
-        self.assertIn("s3", self.compiled["skipped"])
-        self.assertIn("hive", self.compiled["skipped"])
+class TestResolveConnection(unittest.TestCase):
+    def setUp(self):
+        self.compiler = cp.Compiler(REPO_ROOT)
+        self.platform = cp.load_yaml(REPO_ROOT / "platforms/trino-tenant.yaml")
+        self.trino = self.platform["spec"]["releases"]["trino"]
 
-    def test_bindings_resolved(self):
-        conns = self.compiled["releases"]["trino"]["connections"]
-        self.assertEqual(conns["catalog"]["contract"], "hive-metastore")
-        self.assertEqual(conns["catalog"]["binding"]["thriftUri"],
-                         "thrift://hive.okdp-demo.svc.cluster.local:9083")
-        self.assertEqual(conns["catalog"]["binding"]["warehouse"], "s3://hive/")
-        self.assertEqual(conns["catalogStorage"]["binding"]["endpoint"],
-                         "http://s3.okdp-demo.svc.cluster.local:8333")
-        self.assertEqual(conns["catalogStorage"]["binding"]["bucket"], "hive")
-        acc = conns["catalogStorageAccess"]["binding"]
-        self.assertEqual(acc["accessKeyIdSecretRef"],
+    def resolve(self, slot):
+        return self.compiler.resolve_connection(self.platform, "trino", slot, self.trino["connections"][slot])
+
+    def test_hive_metastore_binding(self):
+        conn = self.resolve("catalog")
+        self.assertEqual(conn["contract"], "hive-metastore")
+        self.assertEqual(conn["provisioner"], "hive")
+        self.assertEqual(conn["binding"]["thriftUri"], "thrift://hive.okdp-demo.svc.cluster.local:9083")
+        self.assertEqual(conn["binding"]["warehouse"], "s3://hive/")
+
+    def test_s3_bucket_binding(self):
+        conn = self.resolve("catalogStorage")
+        self.assertEqual(conn["contract"], "s3-bucket")
+        self.assertEqual(conn["binding"]["endpoint"], "http://s3.okdp-demo.svc.cluster.local:8333")
+        self.assertEqual(conn["binding"]["bucket"], "hive")
+        self.assertEqual(conn["binding"]["pathStyle"], True)
+
+    def test_s3_access_binding_secret_refs_only(self):
+        conn = self.resolve("catalogStorageAccess")
+        b = conn["binding"]
+        self.assertEqual(b["accessKeyIdSecretRef"],
                          {"name": "okdp-bind-trino-catalogstorageaccess", "key": "access-key-id"})
-        self.assertEqual(acc["secretAccessKeySecretRef"],
+        self.assertEqual(b["secretAccessKeySecretRef"],
                          {"name": "okdp-bind-trino-catalogstorageaccess", "key": "secret-access-key"})
 
-    def test_values_minimal(self):
-        values = self.compiled["releases"]["trino"]["values"]
-        self.assertEqual(set(values), {"server", "additionalConfigProperties", "catalogs", "env"})
-        self.assertEqual(values["server"], {"workers": 0})
-        self.assertEqual(set(values["catalogs"]), {"hive", "tpch", "tpcds"})
-        self.assertIsNone(values["catalogs"]["tpch"])
-        self.assertIsNone(values["catalogs"]["tpcds"])
-
-    def test_catalog_properties(self):
-        hive = self.compiled["releases"]["trino"]["values"]["catalogs"]["hive"]
-        self.assertIn("connector.name=hive", hive)
-        self.assertIn("hive.metastore.uri=thrift://hive.okdp-demo.svc.cluster.local:9083", hive)
-        self.assertIn("hive.s3.endpoint=http://s3.okdp-demo.svc.cluster.local:8333", hive)
-        self.assertIn("hive.s3.path-style-access=true", hive)
-
-    def test_no_cleartext_secret(self):
-        values = self.compiled["releases"]["trino"]["values"]
-        blob = json.dumps(values)
-        self.assertNotIn("CHANGE_ME", blob)
-        for entry in values["env"]:
-            self.assertIn("valueFrom", entry)
-            self.assertIn("secretKeyRef", entry["valueFrom"])
-        for line in values["catalogs"]["hive"].splitlines():
-            if "aws-access-key" in line or "aws-secret-key" in line:
-                self.assertIn("${", line)
-        self.assertIn("${TRINO_SHARED_SECRET}", values["additionalConfigProperties"][0])
-
-    def _tmp_root(self, td, platform=None):
-        root = Path(td)
-        shutil.copytree(REPO_ROOT / "catalog", root / "catalog")
-        shutil.copytree(REPO_ROOT / "templates", root / "templates")
-        (root / "platforms").mkdir()
-        if platform is None:
-            shutil.copy(REPO_ROOT / "platforms/trino-tenant.yaml", root / "platforms/trino-tenant.yaml")
-        else:
-            import yaml as _yaml
-            (root / "platforms/trino-tenant.yaml").write_text(_yaml.safe_dump(platform), encoding="utf-8")
-        (root / "charts/trino").mkdir(parents=True)
-        shutil.copy(REPO_ROOT / "charts/trino/values.yaml", root / "charts/trino/values.yaml")
-        return root
-
     def test_unknown_contract_fails(self):
-        platform = cp.load_yaml(REPO_ROOT / "platforms/trino-tenant.yaml")
-        platform["spec"]["releases"]["trino"]["connections"]["catalog"]["claim"]["contract"] = "inexistant"
-        with tempfile.TemporaryDirectory() as td:
-            c = cp.Compiler(self._tmp_root(td, platform))
-            with self.assertRaises(cp.CompileError):
-                c.compile_platform("trino-tenant")
+        self.trino["connections"]["catalog"]["claim"]["contract"] = "inexistant"
+        with self.assertRaises(cp.CompileError):
+            self.resolve("catalog")
 
     def test_claim_value_required_by_contract(self):
-        platform = cp.load_yaml(REPO_ROOT / "platforms/trino-tenant.yaml")
-        del platform["spec"]["releases"]["trino"]["connections"]["catalogStorageAccess"]["claim"]["values"]["bucket"]
+        del self.trino["connections"]["catalogStorageAccess"]["claim"]["values"]["bucket"]
+        with self.assertRaises(cp.CompileError):
+            self.resolve("catalogStorageAccess")
+
+    def test_unknown_claim_ref_fails(self):
+        with self.assertRaises(cp.CompileError):
+            self.compiler.resolve_connection(self.platform, "trino", "x", {"claimRef": "inexistant"})
+
+
+class TestEngineEndToEnd(unittest.TestCase):
+    def test_compile_check_and_drift_with_fixture(self):
         with tempfile.TemporaryDirectory() as td:
-            c = cp.Compiler(self._tmp_root(td, platform))
-            with self.assertRaises(cp.CompileError):
-                c.compile_platform("trino-tenant")
-
-
-class TestEmissionAndCheck(unittest.TestCase):
-    def test_check_is_clean_after_generation(self):
-        rc = cp.compile_one(REPO_ROOT, "trino-tenant", check=True)
-        self.assertEqual(rc, 0)
-
-    def test_check_detects_drift(self):
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            for sub in ("catalog", "platforms", "templates", "charts", "tools", "cue.mod"):
-                src = REPO_ROOT / sub
-                if src.is_dir():
-                    shutil.copytree(src, root / sub)
-            shutil.copytree(REPO_ROOT / "generated", root / "generated")
-            target = root / "generated/trino-tenant/trino-values.yaml"
-            target.write_text("tampered: true\n", encoding="utf-8")
-            rc = cp.compile_one(root, "trino-tenant", check=True)
-            self.assertEqual(rc, 1)
-
-    def test_cue_schemas_emitted(self):
-        compiler = cp.Compiler(REPO_ROOT)
-        compiled = compiler.compile_platform("trino-tenant")
-        with tempfile.TemporaryDirectory() as td:
-            outdir = Path(td)
-            compiler.emit_cue("trino-tenant", compiled, outdir)
+            root = make_fixture_root(td)
+            rc = cp.compile_one(root, "fixture", check=False)
+            self.assertEqual(rc, 0)
+            outdir = root / "generated/fixture"
+            values = cp.load_yaml(outdir / "app-values.yaml")
+            self.assertEqual(values["server"]["workers"], 3)
+            self.assertEqual(values["storage"]["endpoint"], "http://s3.test-ns.svc.cluster.local:8333")
+            self.assertEqual(values["storage"]["bucket"], "data")
             contracts = (outdir / "contracts.cue").read_text(encoding="utf-8")
-            self.assertIn("#contract_hive_metastore_binding", contracts)
-            self.assertIn('thriftUri: string =~ "^thrift://"', contracts)
-            trino_cue = (outdir / "trino.cue").read_text(encoding="utf-8")
-            self.assertIn("catalog: #contract_hive_metastore_binding & {", trino_cue)
-            self.assertIn('thriftUri: "thrift://hive.okdp-demo.svc.cluster.local:9083"', trino_cue)
-            self.assertIn("values: {", trino_cue)
+            self.assertIn("#contract_s3_bucket_binding", contracts)
+            app_cue = (outdir / "app.cue").read_text(encoding="utf-8")
+            self.assertIn("storage: #contract_s3_bucket_binding & {", app_cue)
+            self.assertEqual(cp.compile_one(root, "fixture", check=True), 0)
+            (outdir / "app-values.yaml").write_text("tampered: true\n", encoding="utf-8")
+            self.assertEqual(cp.compile_one(root, "fixture", check=True), 1)
+
+    def test_platform_without_template_is_skipped(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = make_fixture_root(td)
+            (root / "platforms/fixture.yaml").write_text(FIXTURE_PLATFORM.replace(
+                "      service: fixture\n", "      service: seaweedfs\n"), encoding="utf-8")
+            rc = cp.compile_one(root, "fixture", check=False)
+            self.assertEqual(rc, 0)
+            self.assertFalse((root / "generated").exists())
 
 
 if __name__ == "__main__":
