@@ -32,11 +32,36 @@ from pathlib import Path
 
 import yaml
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from values2cue import field_key, literal
-
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DNS1123 = re.compile(r"[^a-z0-9-]+")
+IDENT = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
+CUE_KEYWORDS = {"if", "for", "let", "in", "import", "package", "else"}
+
+
+def field_key(key) -> str:
+    key = str(key)
+    if IDENT.match(key) and key not in CUE_KEYWORDS:
+        return key
+    return json.dumps(key, ensure_ascii=False)
+
+
+def literal(v) -> str:
+    if isinstance(v, dict):
+        if not v:
+            return "{}"
+        inner = ", ".join(f"{field_key(k)}: {literal(val)}" for k, val in v.items())
+        return "{" + inner + "}"
+    if isinstance(v, list):
+        if not v:
+            return "[]"
+        return "[" + ", ".join(literal(item) for item in v) + "]"
+    if v is None:
+        return "null"
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (int, float)):
+        return repr(v)
+    return json.dumps(str(v), ensure_ascii=False)
 
 
 def dns1123(s: str) -> str:
