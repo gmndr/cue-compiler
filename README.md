@@ -49,12 +49,32 @@ cue.mod/module.cue                  # Déclaration du module CUE (les generated/
 Le chart upstream (`charts/trino/`) est **toujours nécessaire** : le compilateur lit
 son `values.yaml` comme valeurs par défaut du chart (`chart_defaults`, ex. pour
 annuler les catalogues `tpch`/`tpcds`), et `helm` a besoin du chart lui-même pour
-rendre/déployer. Voir §3, étape 0, pour savoir quand le (re)tirer.
+rendre/déployer. Voir §4, étape 0, pour savoir quand le (re)tirer.
 
-## 3. Usage
+## 3. Prérequis
 
-Pré-requis : `python3` + `PyYAML`.
-Recommandé : CLI `cue` (>= v0.9) pour la validation/régénération CUE, et `helm` pour les smoke-tests.
+| Outil | Obligatoire | Pourquoi |
+|---|---|---|
+| `python3` (>= 3.8) + `PyYAML` (`pip install pyyaml`) | oui | exécution du compilateur (`tools/compile_platform.py`) |
+| **`cue` >= v0.9.0** | **oui** | les fichiers `values` YAML sont produits exclusivement par `cue export`, et la validation par `cue vet`. Sans le binaire `cue` dans le `PATH`, le compilateur échoue (version insuffisante également refusée) |
+| `helm` | recommandé | smoke-tests (`helm template`) et déploiement (`helm upgrade --install`) |
+
+Installation de `cue` (>= v0.9.0) :
+
+```sh
+# via Go
+go install cuelang.org/go/cmd/cue@v0.9.0      # binaire dans $(go env GOPATH)/bin
+
+# ou binaire précompilé : https://github.com/cuelang/cue/releases
+```
+
+Vérification : `cue version` doit afficher `v0.9.x` ou supérieur (le module CUE épingle
+le langage `v0.9.0`, voir §6).
+
+## 4. Usage
+
+Voir §3 Prérequis — dont le binaire `cue` >= v0.9.0, **obligatoire** (sans lui, le compilateur échoue).
+Recommandé : `helm` pour les smoke-tests et le déploiement.
 
 Ordre des opérations, depuis la racine du dépôt :
 
@@ -64,7 +84,7 @@ Ordre des opérations, depuis la racine du dépôt :
 #    Quand : AVANT la première compilation (le compilateur lit charts/<chart>/values.yaml
 #    comme valeurs par défaut) et avant tout déploiement (helm rend le chart).
 helm repo add trino https://trinodb.github.io/charts/ && helm repo update
-helm pull trino/trino --version 1.42.2 --untar --untardir charts   # voir §5 pour les alternatives
+helm pull trino/trino --version 1.42.2 --untar --untardir charts   # voir §6 pour les alternatives
 
 # 1. Compiler les platforms (toutes, ou une seule)
 python3 tools/compile_platform.py                  # toutes les platforms de platforms/
@@ -80,11 +100,11 @@ cue export ./generated/trino-tenant -e trino.values --out yaml | diff - generate
 # 4. Smoke-test du rendu Helm avec les values générées
 helm template trino ./charts/trino -n okdp-demo -f generated/trino-tenant/trino-values.yaml
 
-# 5. Déployer (voir §4)
+# 5. Déployer (voir §5)
 helm upgrade --install trino ./charts/trino -n okdp-demo -f generated/trino-tenant/trino-values.yaml
 ```
 
-Si le binaire `cue` est absent, le compilateur écrit le YAML par sérialisation du même modèle CUE (le diff de l'étape 3 reste valide dès que `cue` est installé).
+Le binaire `cue` étant un prérequis obligatoire (§3), les values YAML sont produites exclusivement par `cue export` (étape 3) : le diff de l'étape 3 valide que les fichiers commités sont à jour.
 
 ### Exemple : `trino-tenant`
 
@@ -108,7 +128,7 @@ Pour `platforms/trino-tenant.yaml`, le compilateur génère `generated/trino-ten
 Créer `templates/<templateFile>.py` avec une fonction `render(ctx)` — `ctx` reçoit `release`, `namespace`, `parameters`, `connections` (bindings résolus), `chart` et
 `chart_defaults` — et renseigner `spec.templateFile` dans `catalog/services/<service>.yaml`.
 
-## 4. Plan de déploiement des applications
+## 5. Plan de déploiement des applications
 
 > **En cours**
 
@@ -121,7 +141,7 @@ helm upgrade --install <release> <chart> -n <namespace> -f generated/<platform>/
 
 Les bindings (secrets `okdp-bind-...`) sont provisionnés par les charts de `catalog/charts/` et référencés par les values générées.
 
-## 5. Compléments
+## 6. Compléments
 
 ### Tests
 
@@ -134,7 +154,7 @@ python3 -m unittest discover -s tests -v
 
 ### Chart upstream Trino (1.42.2)
 
-Le chart officiel est épinglé dans `charts/trino/` (version **1.42.2**, release `trino-1.42.2` du dépôt [trinodb/charts](https://github.com/trinodb/charts)). Il est utilisé à deux moments (voir §3, étape 0) : à la compilation (valeurs par défaut du chart lues par le compilateur) et au déploiement (rendu par `helm`). Pour le télécharger / mettre à jour :
+Le chart officiel est épinglé dans `charts/trino/` (version **1.42.2**, release `trino-1.42.2` du dépôt [trinodb/charts](https://github.com/trinodb/charts)). Il est utilisé à deux moments (voir §4, étape 0) : à la compilation (valeurs par défaut du chart lues par le compilateur) et au déploiement (rendu par `helm`). Pour le télécharger / mettre à jour :
 
 ```sh
 # via helm (chart packagé officiel)
