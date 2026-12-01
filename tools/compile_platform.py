@@ -11,8 +11,10 @@ Pour chaque release d'une platform dont le service a un template implémenté
   4. écrit sous generated/<platform>/ :
        - <release>.cue      : bindings validés contre les schémas CUE des contrats + values
        - contracts.cue      : schémas CUE des contrats utilisés (depuis catalog/contracts/*.yaml)
-       - <release>-values.yaml : values Helm (export CUE si le binaire `cue` est disponible,
-         sinon sérialisation YAML identique depuis le même modèle)
+       - <release>-values.yaml : values Helm, produites exclusivement par `cue export`
+
+Prérequis OBLIGATOIRE : le binaire `cue` (>= v0.9.0) doit être installé et dans le
+PATH (voir README, section « Prérequis ») — sans lui, le compilateur échoue.
 
 Usage :
     python3 tools/compile_platform.py [--root DIR] [--check] [platform ...]
@@ -75,22 +77,6 @@ def binding_secret_name(consumer_release: str, slot: str) -> str:
 def load_yaml(path: Path):
     with open(path, encoding="utf-8") as f:
         return yaml.safe_load(f)
-
-
-class _Dumper(yaml.SafeDumper):
-    pass
-
-
-def _str_representer(dumper, data):
-    style = "|" if "\n" in data else None
-    return dumper.represent_scalar("tag:yaml.org,2002:str", data, style=style)
-
-
-_Dumper.add_representer(str, _str_representer)
-
-
-def dump_yaml(values: dict) -> str:
-    return yaml.dump(values, Dumper=_Dumper, sort_keys=False, default_flow_style=False, allow_unicode=True, width=120)
 
 
 def load_dir(root: Path, subdir: str, kind: str) -> dict:
@@ -424,32 +410,45 @@ class Compiler:
             written[rel_name] = res
         return written
 
-    def values_yaml_text(self, name: str, rel_name: str, values: dict, cue_dir_rel: str, cue_bin: str | None) -> str:
-        if cue_bin:
-            proc = subprocess.run(
-                [cue_bin, "export", cue_dir_rel, "-e", f"{rel_name}.values", "--out", "yaml"],
-                cwd=self.root, capture_output=True, text=True,
-            )
-            if proc.returncode != 0:
-                raise CompileError(f"cue export a échoué pour {name}/{rel_name}: {proc.stderr.strip()}")
-            return proc.stdout
-        header = (
-            f"# Values générées par tools/compile_platform.py pour la platform '{name}', release '{rel_name}'.\n"
-            "# Ne contient que les valeurs surchargées ; les secrets n'y figurent que comme références.\n"
-        )
-        return header + dump_yaml(values)
+    def values_yaml_text(self, rel_name: str, cue_dir_rel: str, cue_bin: str) -> str:
+        return run_cue_export(cue_bin, self.root, cue_dir_rel, rel_name)
 
-    def write_values(self, name: str, rel_name: str, values: dict, outdir: Path, cue_bin: str | None) -> Path:
+    def write_values(self, name: str, rel_name: str, outdir: Path, cue_bin: str) -> Path:
         ypath = outdir / f"{rel_name}-values.yaml"
-        ypath.write_text(self.values_yaml_text(name, rel_name, values, f"./generated/{name}", cue_bin), encoding="utf-8")
+        ypath.write_text(self.values_yaml_text(rel_name, f"./generated/{name}", cue_bin), encoding="utf-8")
         return ypath
 
 
-def find_cue() -> str | None:
-    return shutil.which("cue")
+CUE_MIN_VERSION = (0, 9, 0)
+
+
+def find_cue() -> str:
+    path = shutil.which("cue")
+    if not path:
+        raise CompileError(
+            "binaire `cue` introuvable : prérequis OBLIGATOIRE (cue >= v0.9.0, voir README section « Prérequis »). "
+            "Installation : https://cuelang.org/docs/install/ ou `go install cuelang.org/go/cmd/cue@v0.9.0`"
+        )
+    proc = subprocess.run([path, "version"], capture_output=True, text=True)
+    m = re.search(r"v(\d+)\.(\d+)\.(\d+)", proc.stdout + proc.stderr)
+    if not m or tuple(int(x) for x in m.groups()) < CUE_MIN_VERSION:
+        found = (proc.stdout + proc.stderr).strip() or "version illisible"
+        raise CompileError(f"cue >= v{CUE_MIN_VERSION[0]}.{CUE_MIN_VERSION[1]}.0 requis, trouvé : {found}")
+    return path
+
+
+def run_cue_export(cue_bin: str, cwd: Path, cue_dir_rel: str, rel_name: str) -> str:
+    proc = subprocess.run(
+        [cue_bin, "export", cue_dir_rel, "-e", f"{rel_name}.values", "--out", "yaml"],
+        cwd=cwd, capture_output=True, text=True,
+    )
+    if proc.returncode != 0:
+        raise CompileError(f"cue export a échoué pour {cue_dir_rel} -e {rel_name}.values : {proc.stderr.strip()}")
+    return proc.stdout
 
 
 def compile_one(root: Path, name: str, check: bool) -> int:
+    cue_bin = find_cue()
     compiler = Compiler(root)
     compiled = compiler.compile_platform(name)
     outdir = root / "generated" / name
@@ -458,7 +457,6 @@ def compile_one(root: Path, name: str, check: bool) -> int:
               f"(traitées à part: {', '.join(compiled['skipped']) or 'aucune'})")
         return 0
     if check:
-        cue_bin = find_cue()
         tmp = root / f".check-{name}"
         try:
             if tmp.exists():
@@ -468,9 +466,9 @@ def compile_one(root: Path, name: str, check: bool) -> int:
             expected = {}
             for p in sorted(tmp.iterdir()):
                 expected[p.name] = p.read_text(encoding="utf-8")
-            for rel_name, res in compiled["releases"].items():
+            for rel_name in compiled["releases"]:
                 expected[f"{rel_name}-values.yaml"] = compiler.values_yaml_text(
-                    name, rel_name, res["values"], f"./{tmp.relative_to(root)}", cue_bin)
+                    rel_name, f"./{tmp.relative_to(root)}", cue_bin)
             drift = []
             for fname, text in expected.items():
                 cur = outdir / fname
@@ -485,16 +483,12 @@ def compile_one(root: Path, name: str, check: bool) -> int:
             if tmp.exists():
                 shutil.rmtree(tmp)
     outdir.mkdir(parents=True, exist_ok=True)
-    cue_bin = find_cue()
     compiler.emit_cue(name, compiled, outdir)
     for rel_name, res in compiled["releases"].items():
-        ypath = compiler.write_values(name, rel_name, res["values"], outdir, cue_bin)
+        ypath = compiler.write_values(name, rel_name, outdir, cue_bin)
         print(f"[gen] {name}: {ypath.relative_to(root)} ({res['service']})")
     for rel_name in compiled["skipped"]:
         print(f"[skip] {name}: release '{rel_name}' sans template implémenté (traitée à part)")
-    if not cue_bin:
-        print("[info] binaire `cue` absent : values YAML écrites par sérialisation Python du même modèle ; "
-              "vérifiez avec `cue export ./generated/%s -e <release>.values --out yaml | diff - generated/%s/<release>-values.yaml`" % (name, name))
     return 0
 
 
