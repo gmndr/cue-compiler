@@ -34,8 +34,7 @@ platforms/                          # INPUT : claims d'un gestionnaire
 └── jupyterhub-*.yaml
 charts/trino/                       # chart upstream OFFICIEL trino 1.42.2 (appVersion 480)
 tools/                              # MOTEUR
-├── compile_platform.py             #   Compilateur : platforms/ + catalog/ -> generated/<platform>/
-└── values2cue.py                   #   Convertit un values.yaml -> base CUE
+└── compile_platform.py             #   Compilateur : platforms/ + catalog/ -> generated/<platform>/
 templates/
 └── trino.py                        #   Template de values du service trino (spec.templateFile: trino)
 tests/                              # tests unitaires (moteur + template trino)
@@ -44,9 +43,13 @@ generated/<platform>/               # OUTPUT du compilateur
     ├── contracts.cue               #   Schémas CUE des contrats utilisés (depuis catalog/contracts/)
     ├── trino.cue                   #   Bindings résolus (unifiés aux schémas) + values
     └── trino-values.yaml           #   Values Helm minimales de la release trino
-trino-cue/                          # Approche historique par overrides CUE (voir §5)
-cue.mod/module.cue                  # Déclaration du module CUE
+cue.mod/module.cue                  # Déclaration du module CUE (les generated/**/*.cue en font partie)
 ```
+
+Le chart upstream (`charts/trino/`) est **toujours nécessaire** : le compilateur lit
+son `values.yaml` comme valeurs par défaut du chart (`chart_defaults`, ex. pour
+annuler les catalogues `tpch`/`tpcds`), et `helm` a besoin du chart lui-même pour
+rendre/déployer. Voir §3, étape 0, pour savoir quand le (re)tirer.
 
 ## 3. Usage
 
@@ -56,6 +59,13 @@ Recommandé : CLI `cue` (>= v0.9) pour la validation/régénération CUE, et `he
 Ordre des opérations, depuis la racine du dépôt :
 
 ```sh
+# 0. Disposer du chart upstream du produit (déjà commité dans charts/ ; à re-tirer
+#    uniquement en cas de changement de version du chart, ex. 1.42.2 -> x.y.z).
+#    Quand : AVANT la première compilation (le compilateur lit charts/<chart>/values.yaml
+#    comme valeurs par défaut) et avant tout déploiement (helm rend le chart).
+helm repo add trino https://trinodb.github.io/charts/ && helm repo update
+helm pull trino/trino --version 1.42.2 --untar --untardir charts   # voir §5 pour les alternatives
+
 # 1. Compiler les platforms (toutes, ou une seule)
 python3 tools/compile_platform.py                  # toutes les platforms de platforms/
 python3 tools/compile_platform.py trino-tenant     # une seule platform
@@ -124,7 +134,7 @@ python3 -m unittest discover -s tests -v
 
 ### Chart upstream Trino (1.42.2)
 
-Le chart officiel est épinglé dans `charts/trino/` (version **1.42.2**, release `trino-1.42.2` du dépôt [trinodb/charts](https://github.com/trinodb/charts)). Pour le télécharger / mettre à jour :
+Le chart officiel est épinglé dans `charts/trino/` (version **1.42.2**, release `trino-1.42.2` du dépôt [trinodb/charts](https://github.com/trinodb/charts)). Il est utilisé à deux moments (voir §3, étape 0) : à la compilation (valeurs par défaut du chart lues par le compilateur) et au déploiement (rendu par `helm`). Pour le télécharger / mettre à jour :
 
 ```sh
 # via helm (chart packagé officiel)
@@ -137,24 +147,11 @@ gh release download trino-1.42.2 --repo trinodb/charts --dir /tmp
 tar xzf /tmp/trino-1.42.2.tgz -C charts
 ```
 
-### Approche historique `trino-cue/`
-
-Avant le compilateur, les values étaient produites par surcharges CUE manuelles :
-`trino-cue/cue/base/trino.cue` est généré depuis `charts/trino/values.yaml`
-(`python3 tools/values2cue.py charts/trino/values.yaml trino-cue/cue/base/trino.cue base`),
-puis fusionné avec des overrides (`overrides/dev`, `connexions`, `identifiants`) :
-
-```sh
-cue vet ./trino-cue/cue
-cue export ./trino-cue/cue -e output --out yaml > trino-cue/generated/trino-values.yaml
-cue export ./trino-cue/cue -e output --out yaml | diff - trino-cue/generated/trino-values.yaml
-```
-
 ### Version CUE
 
 Version de langage CUE épinglée : `v0.9.0` (compatible cue >= v0.9). Note : avec cue >= v0.9, un argument répertoire relatif doit commencer par `./`
-(`cue vet ./trino-cue/cue`) ; la forme par chemin de paquet fonctionne aussi :
+(`cue vet ./generated/trino-tenant`) ; la forme par chemin de paquet fonctionne aussi :
 
 ```sh
-cue vet github.com/gmndr/cue-compiler/trino-cue/cue:main
+cue vet github.com/gmndr/cue-compiler/generated/trino-tenant
 ```
