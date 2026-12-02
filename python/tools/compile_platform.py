@@ -34,7 +34,7 @@ from pathlib import Path
 
 import yaml
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 DNS1123 = re.compile(r"[^a-z0-9-]+")
 IDENT = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
 CUE_KEYWORDS = {"if", "for", "let", "in", "import", "package", "else"}
