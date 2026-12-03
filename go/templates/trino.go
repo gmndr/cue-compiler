@@ -1,4 +1,4 @@
-package main
+package templates
 
 import (
 	"fmt"
@@ -6,12 +6,12 @@ import (
 	"strings"
 )
 
-// renderTrino est le portage Go de templates/trino.py (PR#6) : produit des
+// renderTrino est le portage Go de python/templates/trino.py (PR#6) : produit des
 // values minimales pour le chart upstream charts/trino à partir des bindings
 // résolus — jamais de donnée secrète en clair, uniquement des références de
 // Secret Kubernetes (env valueFrom.secretKeyRef, ou expansion ${VAR} côté
 // Trino).
-func renderTrino(ctx *TemplateContext) (map[string]interface{}, error) {
+func RenderTrino(ctx *Context) (map[string]interface{}, error) {
 	catalogContracts := map[string]string{"hive-metastore": "hive"}
 
 	values := map[string]interface{}{}

@@ -12,7 +12,7 @@ Travaux dans le cadre des recherches d'alternatives à [okdp-compiler](https://g
 - résout les `claims`, `claimRef` et `connectionRef` de chaque release en bindings conformes aux contrats : endpoints calculés depuis le provisioner, `thriftUri`,
   entrepôt, et références de secrets uniquement
 - valide les `claims` et `bindings` via les contrats et exprime le tout en format **CUE** (schémas des contrats + bindings + values) : `cue vet` valide, `cue export` génère le yaml ;
-- produit les `values` de chaque chart depuis le template du service (`python/templates/<spec.templateFile>.py`, ou registre Go dans `go/template.go`)
+- produit les `values` de chaque chart depuis le template du service (`python/templates/<spec.templateFile>.py` pour Python, `go/templates/<spec.templateFile>.go` pour Go)
 - écrit le résultat dans `generated/<platform>/` : un fichier `values` minimal par release et directement utilisable avec `helm ... -f`
 
 **Ce que ça ne fait pas (encore)** :
@@ -36,12 +36,15 @@ charts/trino/                       # chart upstream OFFICIEL trino 1.42.2 (appV
 python/                             # MOTEUR Python
 ├── tools/
 │   └── compile_platform.py         #   Compilateur : platforms/ + catalog/ -> generated/<platform>/
-├── templates/                      #   Templates de values par service (spec.templateFile, ex. trino.py)
+├── templates/                      #   Templates Python par service (spec.templateFile)
+│   └── trino.py                    #     chargé dynamiquement par le compilateur
 └── tests/                          #   tests unitaires (moteur + templates)
 go/                                 # MOTEUR Go (CUE embarqué via cuelang.org/go, sans binaire `cue`)
 ├── main.go                         #   CLI : cd go && go run . [--root DIR] [--check] [platform ...]
 ├── engine.go, schema.go, cueemit.go, export.go  # moteur (résolution, validation, émission CUE, export)
-├── template.go, template_trino.go  #   registre des templates (équivalent Go de python/templates/)
+├── templates/                      #   Templates Go par service (package templates)
+│   ├── templates.go                #     registre Registry (map spec.templateFile -> fonction)
+│   └── trino.go                    #     template du service trino
 └── engine_test.go                  #   tests unitaires
 generated/<platform>/               # OUTPUT du compilateur
 └── trino-tenant/
@@ -136,9 +139,12 @@ Pour `platforms/trino-tenant.yaml`, le compilateur génère `generated/trino-ten
 
 ### Ajouter un service
 
-Créer `python/templates/<templateFile>.py` avec une fonction `render(ctx)` — `ctx` reçoit `release`, `namespace`, `parameters`, `connections` (bindings résolus), `chart` et
-`chart_defaults` — et renseigner `spec.templateFile` dans `catalog/services/<service>.yaml`.
-Pour le moteur Go, enregistrer une fonction `func(ctx *TemplateContext) (map[string]interface{}, error)` dans le registre `templates` de `go/template.go`.
+Les templates sont spécifiques au langage du moteur : deux arborescences dédiées.
+
+- Moteur Python : créer `python/templates/<templateFile>.py` avec une fonction `render(ctx)` — `ctx` reçoit `release`, `namespace`, `parameters`, `connections` (bindings résolus), `chart` et `chart_defaults`.
+- Moteur Go : créer `go/templates/<templateFile>.go` (package `templates`, fonction `func(ctx *Context) (map[string]interface{}, error)`) et l'enregistrer dans `templates.Registry` (`go/templates/templates.go`).
+
+Dans les deux cas, renseigner `spec.templateFile` dans `catalog/services/<service>.yaml`.
 
 ## 5. Plan de déploiement des applications
 

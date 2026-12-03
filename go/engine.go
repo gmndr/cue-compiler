@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/gmndr/cue-compiler/go/templates"
 )
 
 var (
@@ -324,7 +326,7 @@ func (c *Compiler) compilePlatform(name string) (*Compiled, error) {
 			return nil, fail("release '%s': service '%s' absent de catalog/services/", relName, asMap(rel)["service"])
 		}
 		tplFile, _ := asMap(service["spec"])["templateFile"].(string)
-		tpl := templates[tplFile]
+		tpl := templates.Registry[tplFile]
 		if tplFile == "" || tpl == nil {
 			skipped = append(skipped, relName)
 			continue
@@ -350,7 +352,7 @@ func (c *Compiler) compilePlatform(name string) (*Compiled, error) {
 		if err != nil {
 			return nil, err
 		}
-		ctx := &TemplateContext{
+		ctx := &templates.Context{
 			Platform: name, Release: relName, Namespace: ns,
 			Service:     asMap(rel)["service"].(string),
 			Parameters:  asMap(rel["parameters"]),

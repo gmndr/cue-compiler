@@ -57,8 +57,8 @@ def make_fixture_root(td: str) -> Path:
     (root / "catalog/services/fixture.yaml").write_text(FIXTURE_SERVICE, encoding="utf-8")
     (root / "platforms").mkdir()
     (root / "platforms/fixture.yaml").write_text(FIXTURE_PLATFORM, encoding="utf-8")
-    (root / "templates").mkdir()
-    (root / "templates/fixture.py").write_text(FIXTURE_TEMPLATE, encoding="utf-8")
+    (root / "python/templates").mkdir(parents=True)
+    (root / "python/templates/fixture.py").write_text(FIXTURE_TEMPLATE, encoding="utf-8")
     return root
 
 

@@ -2,7 +2,7 @@
 """Compile une Platform (platforms/*.yaml) en fichiers values Helm minimaux, via le catalog/.
 
 Pour chaque release d'une platform dont le service a un template implémenté
-(templates/<spec.templateFile>.py, ex. trino), le compilateur :
+(python/templates/<spec.templateFile>.py, ex. trino), le compilateur :
   1. lit la platform et le catalog (services, contracts, provisioners) ;
   2. résout chaque connection (claim / claimRef / connectionRef) en un binding
      conforme au contrat, en calculant les valeurs fournies par le provisioner
@@ -209,7 +209,7 @@ class Compiler:
         self.services = load_dir(root, "catalog/services", "ServiceDefinition")
         self.contracts = load_dir(root, "catalog/contracts", "Contract")
         self.provisioners = load_dir(root, "catalog/provisioners", "ProvisionerSet")
-        self.templates_dir = root / "templates"
+        self.templates_dir = root / "python" / "templates"
 
     def release_namespace(self, platform: dict, release: dict) -> str:
         spec = platform["spec"]
