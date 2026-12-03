@@ -35,7 +35,7 @@ platforms/                          # INPUT : claims d'un gestionnaire
 charts/trino/                       # chart upstream OFFICIEL trino 1.42.2 (appVersion 480)
 python/                             # MOTEUR Python
 ├── tools/
-│   └── compile_platform.py         #   Compilateur : platforms/ + catalog/ -> generated/<platform>/
+│   └── compile_platform.py         #   Compilateur : platforms/ + catalog/ -> python/generated/<platform>/
 ├── templates/                      #   Templates Python par service (spec.templateFile)
 │   └── trino.py                    #     chargé dynamiquement par le compilateur
 └── tests/                          #   tests unitaires (moteur + templates)
@@ -46,11 +46,12 @@ go/                                 # MOTEUR Go (CUE embarqué via cuelang.org/g
 │   ├── templates.go                #     registre Registry (map spec.templateFile -> fonction)
 │   └── trino.go                    #     template du service trino
 └── engine_test.go                  #   tests unitaires
-generated/<platform>/               # OUTPUT du compilateur
-└── trino-tenant/
-    ├── contracts.cue               #   Schémas CUE des contrats utilisés (depuis catalog/contracts/)
-    ├── trino.cue                   #   Bindings résolus (unifiés aux schémas) + values
-    └── trino-values.yaml           #   Values Helm minimales de la release trino
+python/generated/<platform>/       # OUTPUT du moteur Python (identique côté Go : go/generated/)
+go/generated/<platform>/           #   trino-tenant/
+└── (par moteur)                    #     ├── contracts.cue, <release>.cue   (bindings validés + values, CUE)
+                                    #     ├── helm/     : <release>-values.yaml, plan.yaml, commands.sh
+                                    #     ├── umbrella/ : Chart.yaml, values.yaml, commands.sh
+                                    #     └── argo/ flux/ : réservés (ArgoCD / Flux)
 cue.mod/module.cue                  # Déclaration du module CUE (les generated/**/*.cue en font partie)
 ```
 
@@ -103,26 +104,26 @@ python3 python/tools/compile_platform.py trino-tenant     # une seule platform
 cd go && go run .                  # toutes les platforms
 cd go && go run . trino-tenant     # une seule platform
 
-# 2. Vérifier que les fichiers commités sous generated/ sont à jour (check CI)
+# 2. Vérifier que les fichiers commités sous python/generated/ et go/generated/ sont à jour (check CI)
 python3 python/tools/compile_platform.py --check
 cd go && go run . --check
 
 # 3. Validation CUE : bindings conformes aux contrats, values régénérées à l'identique
-cue vet ./generated/trino-tenant
-cue export ./generated/trino-tenant -e trino.values --out yaml | diff - generated/trino-tenant/trino-values.yaml
+cue vet ./go/generated/trino-tenant
+cue export ./go/generated/trino-tenant -e trino.values --out yaml | diff - go/generated/trino-tenant/helm/trino-values.yaml
 
 # 4. Smoke-test du rendu Helm avec les values générées
-helm template trino ./charts/trino -n okdp-demo -f generated/trino-tenant/trino-values.yaml
+helm template trino ./charts/trino -n okdp-demo -f go/generated/trino-tenant/helm/trino-values.yaml
 
 # 5. Déployer (voir §5)
-helm upgrade --install trino ./charts/trino -n okdp-demo -f generated/trino-tenant/trino-values.yaml
+helm upgrade --install trino ./charts/trino -n okdp-demo -f go/generated/trino-tenant/helm/trino-values.yaml
 ```
 
 Le binaire `cue` étant un prérequis obligatoire (§3), les values YAML sont produites exclusivement par `cue export` (étape 3) : le diff de l'étape 3 valide que les fichiers commités sont à jour.
 
 ### Exemple : `trino-tenant`
 
-Pour `platforms/trino-tenant.yaml`, le compilateur génère `generated/trino-tenant/trino-values.yaml` :
+Pour `platforms/trino-tenant.yaml`, le compilateur génère `<moteur>/generated/trino-tenant/helm/trino-values.yaml` :
 
 - `server.workers: 0` (paramètre de la release)
 - un seul catalogue `hive` : `hive.metastore.uri=thrift://hive.okdp-demo.svc.cluster.local:9083` (connexion `catalog` -> contrat `hive-metastore`), endpoint S3
@@ -148,13 +149,41 @@ Dans les deux cas, renseigner `spec.templateFile` dans `catalog/services/<servic
 
 ## 5. Plan de déploiement des applications
 
-> **En cours**
+Chaque compilation (Python ou Go) produit sous `<moteur>/generated/<platform>/` :
 
-Objectif : déployer les releases d'une plate-forme dans l'ordre de leurs dépendances (d'abord les opérateurs/capacités : `eso`, `cnpg-operator` ; puis les provisioners :
-`pg`, `s3`, `hive` ; enfin les consommateurs : `trino`), dans le namespace de la plate-forme (`spec.namespace` en `monoNamespace`), chacun avec :
+- `helm/` : les fichiers values (`<release>-values.yaml`, utilisables avec
+  `helm ... -f`), `plan.yaml` (ordre topologique des releases : provisioners
+  des `connections` + `spec.dependencies` des services, ex. `cnpg-operator →
+  eso → pg → s3 → hive → trino`) et `commands.sh` (les commandes Helm
+  ordonnées, exécutables depuis la racine du dépôt) ;
+- `umbrella/` : l'umbrella chart généré (`Chart.yaml` avec une dépendance
+  `alias`/`condition` par release, `values.yaml` avec les values nestées par
+  release + `enabled: true`, `commands.sh`) ;
+- `argo/`, `flux/` : répertoires réservés (ArgoCD / Flux), pour plus tard.
+
+Deux façons de déployer une plate-forme dans l'ordre de ses dépendances :
+
+**a) Plan ordonné** (commande par commande) :
 
 ```sh
-helm upgrade --install <release> <chart> -n <namespace> -f generated/<platform>/<release>-values.yaml
+python3 python/tools/compile_platform.py trino-tenant   # ou: cd go && go run . trino-tenant
+sh python/generated/trino-tenant/helm/commands.sh       # ou: sh go/generated/trino-tenant/helm/commands.sh
+```
+
+chaque étape étant :
+
+```sh
+helm upgrade --install <release> <repository>/<chart> --version <version> -n <namespace> -f <moteur>/generated/<platform>/helm/<release>-values.yaml
+```
+
+**b) Umbrella chart** (généré dans `<moteur>/generated/<platform>/umbrella/`) :
+une seule commande Helm, les sous-charts étant installés avant le parent :
+
+```sh
+cd go && go run . trino-tenant
+sh go/generated/trino-tenant/umbrella/commands.sh
+# helm dependency build go/generated/trino-tenant/umbrella
+# helm upgrade --install trino-tenant go/generated/trino-tenant/umbrella -n okdp-demo -f go/generated/trino-tenant/umbrella/values.yaml
 ```
 
 Les bindings (secrets `okdp-bind-...`) sont provisionnés par les charts de `catalog/charts/` et référencés par les values générées.
@@ -189,8 +218,8 @@ tar xzf /tmp/trino-1.42.2.tgz -C charts
 ### Version CUE
 
 Version de langage CUE épinglée : `v0.9.0` (compatible cue >= v0.9). Note : avec cue >= v0.9, un argument répertoire relatif doit commencer par `./`
-(`cue vet ./generated/trino-tenant`) ; la forme par chemin de paquet fonctionne aussi :
+(`cue vet ./go/generated/trino-tenant`) ; la forme par chemin de paquet fonctionne aussi :
 
 ```sh
-cue vet github.com/gmndr/cue-compiler/generated/trino-tenant
+cue vet github.com/gmndr/cue-compiler/go/generated/trino-tenant
 ```
