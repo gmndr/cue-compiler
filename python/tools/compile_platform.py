@@ -2,16 +2,17 @@
 """Compile une Platform (platforms/*.yaml) en fichiers values Helm minimaux, via le catalog/.
 
 Pour chaque release d'une platform dont le service a un template implémenté
-(templates/<spec.templateFile>.py, ex. trino), le compilateur :
+(python/templates/<spec.templateFile>.py, ex. trino), le compilateur :
   1. lit la platform et le catalog (services, contracts, provisioners) ;
   2. résout chaque connection (claim / claimRef / connectionRef) en un binding
      conforme au contrat, en calculant les valeurs fournies par le provisioner
      (endpoints, thriftUri, références de Secrets — jamais de données en clair) ;
   3. fait produire les values du chart par le template du service ;
-  4. écrit sous generated/<platform>/ :
-       - <release>.cue      : bindings validés contre les schémas CUE des contrats + values
-       - contracts.cue      : schémas CUE des contrats utilisés (depuis catalog/contracts/*.yaml)
-       - <release>-values.yaml : values Helm, produites exclusivement par `cue export`
+  4. écrit sous python/generated/<platform>/ :
+       - <release>.cue, contracts.cue (schémas + bindings validés)
+       - helm/    : <release>-values.yaml (via `cue export`), plan.yaml, commands.sh
+       - umbrella/: Chart.yaml, values.yaml, commands.sh
+       - argo/ flux/ : réservés (ArgoCD / Flux)
 
 Prérequis OBLIGATOIRE : le binaire `cue` (>= v0.9.0) doit être installé et dans le
 PATH (voir README, section « Prérequis ») — sans lui, le compilateur échoue.
@@ -20,12 +21,13 @@ Usage :
     python3 tools/compile_platform.py [--root DIR] [--check] [platform ...]
 
     platform : nom de fichier platforms/<platform>.yaml (défaut : toutes les platforms)
-    --check  : recompile et échoue si generated/ n'est pas à jour (aucune écriture)
+    --check  : recompile et échoue si python/generated/ n'est pas à jour (aucune écriture)
 """
 
 import argparse
 import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -165,7 +167,7 @@ def schema_prop_cue(ps: dict) -> str:
     else:
         base = cue_type(ps.get("type"))
     if ps.get("type") == "string" and "pattern" in ps:
-        base = f"{base} =~ {json.dumps(ps['pattern'])}"
+        base = f"{base} & =~{json.dumps(ps['pattern'])}"
     if "default" in ps and "enum" not in ps:
         base = f"{literal(ps['default'])} | ({base})"
     return base
@@ -209,7 +211,8 @@ class Compiler:
         self.services = load_dir(root, "catalog/services", "ServiceDefinition")
         self.contracts = load_dir(root, "catalog/contracts", "Contract")
         self.provisioners = load_dir(root, "catalog/provisioners", "ProvisionerSet")
-        self.templates_dir = root / "templates"
+        self.templates_dir = root / "python" / "templates"
+        self.gen_prefix = "python/generated"  # arborescence de sortie du moteur
 
     def release_namespace(self, platform: dict, release: dict) -> str:
         spec = platform["spec"]
@@ -413,10 +416,140 @@ class Compiler:
     def values_yaml_text(self, rel_name: str, cue_dir_rel: str, cue_bin: str) -> str:
         return run_cue_export(cue_bin, self.root, cue_dir_rel, rel_name)
 
-    def write_values(self, name: str, rel_name: str, outdir: Path, cue_bin: str) -> Path:
-        ypath = outdir / f"{rel_name}-values.yaml"
-        ypath.write_text(self.values_yaml_text(rel_name, f"./generated/{name}", cue_bin), encoding="utf-8")
-        return ypath
+    def build_plan(self, name: str, platform: dict) -> dict:
+        """Ordre topologique des releases (Kahn, départage alphabétique) :
+        arêtes provisioner->consommateur (claim/claimRef) + spec.dependencies
+        des services (résolues via spec.roles)."""
+        spec = platform["spec"]
+        releases = spec.get("releases", {})
+        role_to_releases: dict = {}
+        for rel_name, rel in releases.items():
+            svc = self.services.get(rel.get("service"))
+            if not svc:
+                raise CompileError(f"release '{rel_name}': service '{rel.get('service')}' absent de catalog/services/")
+            for role in svc.get("spec", {}).get("roles", []) or []:
+                role_to_releases.setdefault(role, []).append(rel_name)
+        before = {r: set() for r in releases}
+        for rel_name, rel in releases.items():
+            for conn in (rel.get("connections") or {}).values():
+                claim = None
+                if "claimRef" in conn:
+                    claim = spec.get("claims", {}).get(conn["claimRef"])
+                elif "claim" in conn:
+                    claim = conn["claim"]
+                prov = (claim or {}).get("provisioner")
+                if prov in releases and prov != rel_name:
+                    before[rel_name].add(prov)
+            svc = self.services[rel["service"]]
+            for dep in svc.get("spec", {}).get("dependencies", []) or []:
+                for p in role_to_releases.get(dep, []):
+                    if p != rel_name:
+                        before[rel_name].add(p)
+        remaining = {r: len(d) for r, d in before.items()}
+        order = []
+        while True:
+            ready = sorted(r for r, n in remaining.items() if n == 0)
+            if not ready:
+                if len(order) < len(releases):
+                    raise CompileError(f"platform '{name}': cycle de dépendances entre releases")
+                break
+            nxt = ready[0]
+            order.append(nxt)
+            del remaining[nxt]
+            for r, deps in before.items():
+                if nxt in deps:
+                    remaining[r] -= 1
+        steps = []
+        for i, rel_name in enumerate(order):
+            rel = releases[rel_name]
+            svc = self.services[rel["service"]]
+            chart = svc["spec"].get("chart", {})
+            repo = str(chart.get("repository", "")).rstrip("/")
+            cname = chart.get("name", "")
+            ver = str(chart.get("version", ""))
+            rel_ns = self.release_namespace(platform, rel)
+            tpl = svc.get("spec", {}).get("templateFile")
+            values_file = ""
+            if tpl and (self.templates_dir / f"{tpl}.py").is_file():
+                values_file = f"{self.gen_prefix}/{name}/helm/{rel_name}-values.yaml"
+            cmd = f"helm upgrade --install {rel_name} {repo}/{cname} --version {ver} -n {rel_ns}"
+            if values_file:
+                cmd += f" -f {values_file}"
+            step = {"order": i + 1, "release": rel_name, "service": rel.get("service"),
+                    "chart": f"{repo}/{cname}", "version": ver, "namespace": rel_ns,
+                    "command": cmd}
+            if values_file:
+                step["valuesFile"] = values_file
+            steps.append(step)
+        return {"platform": name, "namespace": spec.get("namespace"), "steps": steps}
+
+    def emit_all(self, name: str, compiled: dict, outdir: Path, cmd_prefix: str, cue_bin: str) -> dict:
+        """Écrit l'arborescence générée complète sous outdir et retourne
+        {chemin relatif -> contenu} :
+          <outdir>/               : contracts.cue, <release>.cue
+          <outdir>/helm/          : <release>-values.yaml, plan.yaml, commands.sh
+          <outdir>/umbrella/      : Chart.yaml, values.yaml, commands.sh
+          <outdir>/argo|flux/     : .gitkeep (réservés)
+        """
+        outdir.mkdir(parents=True, exist_ok=True)
+        self.emit_cue(name, compiled, outdir)
+        written: dict = {}
+        for p in sorted(outdir.glob("*.cue")):
+            written[p.name] = p.read_text(encoding="utf-8")
+        for sub in ("helm", "umbrella", "argo", "flux"):
+            (outdir / sub).mkdir(parents=True, exist_ok=True)
+        for sub in ("argo", "flux"):
+            content = "# réservé (ArgoCD/Flux) — généré par le moteur\n"
+            (outdir / sub / ".gitkeep").write_text(content, encoding="utf-8")
+            written[f"{sub}/.gitkeep"] = content
+        umbrella_values = {}
+        cue_dir_rel = f"./{outdir.relative_to(self.root)}"
+        for rel_name in sorted(compiled["releases"]):
+            text = self.values_yaml_text(rel_name, cue_dir_rel, cue_bin)
+            (outdir / "helm" / f"{rel_name}-values.yaml").write_text(text, encoding="utf-8")
+            written[f"helm/{rel_name}-values.yaml"] = text
+            umbrella_values[rel_name] = compiled["releases"][rel_name]["values"]
+        plan = self.build_plan(name, compiled["platform"])
+        plan_yaml = yaml.safe_dump(plan, allow_unicode=True, sort_keys=False)
+        (outdir / "helm" / "plan.yaml").write_text(plan_yaml, encoding="utf-8")
+        written["helm/plan.yaml"] = plan_yaml
+        cmds = "#!/bin/sh\n# Plan de déploiement généré — commandes Helm dans l'ordre topologique.\n# Exécuter depuis la racine du dépôt.\nset -e\n" + "".join(s["command"] + "\n" for s in plan["steps"])
+        (outdir / "helm" / "commands.sh").write_text(cmds, encoding="utf-8")
+        os.chmod(outdir / "helm" / "commands.sh", 0o755)
+        written["helm/commands.sh"] = cmds
+        deps = []
+        for step in plan["steps"]:
+            repo = step["chart"]
+            cname = step["chart"].rsplit("/", 1)[-1]
+            chart_dir = self.root / "charts" / cname
+            if chart_dir.is_dir():
+                rel = os.path.relpath(chart_dir, self.root / cmd_prefix / "umbrella")
+                repo = "file://" + rel
+            dep = {"name": cname, "version": step["version"], "repository": repo,
+                   "alias": step["release"], "condition": step["release"] + ".enabled"}
+            deps.append(dep)
+        chart_yaml = yaml.safe_dump({
+            "apiVersion": "v2", "name": f"okdp-umbrella-{name}",
+            "description": f"Umbrella chart généré pour la platform {name} — déploie les releases dans l'ordre des dépendances.",
+            "type": "application", "version": "0.1.0", "dependencies": deps,
+        }, allow_unicode=True, sort_keys=False)
+        (outdir / "umbrella" / "Chart.yaml").write_text(chart_yaml, encoding="utf-8")
+        written["umbrella/Chart.yaml"] = chart_yaml
+        uv = {}
+        for step in plan["steps"]:
+            entry = {"enabled": True}
+            entry.update(umbrella_values.get(step["release"], {}))
+            uv[step["release"]] = entry
+        uv_yaml = yaml.safe_dump(uv, allow_unicode=True, sort_keys=False)
+        (outdir / "umbrella" / "values.yaml").write_text(uv_yaml, encoding="utf-8")
+        written["umbrella/values.yaml"] = uv_yaml
+        umb_cmds = (f"#!/bin/sh\n# Déploiement par umbrella chart — exécuter depuis la racine du dépôt.\nset -e\n"
+                    f"helm dependency build {cmd_prefix}/umbrella\n"
+                    f"helm upgrade --install {name} {cmd_prefix}/umbrella -n {plan['namespace']} -f {cmd_prefix}/umbrella/values.yaml\n")
+        (outdir / "umbrella" / "commands.sh").write_text(umb_cmds, encoding="utf-8")
+        os.chmod(outdir / "umbrella" / "commands.sh", 0o755)
+        written["umbrella/commands.sh"] = umb_cmds
+        return written
 
 
 CUE_MIN_VERSION = (0, 9, 0)
@@ -451,44 +584,37 @@ def compile_one(root: Path, name: str, check: bool) -> int:
     cue_bin = find_cue()
     compiler = Compiler(root)
     compiled = compiler.compile_platform(name)
-    outdir = root / "generated" / name
+    outdir = root / compiler.gen_prefix / name
+    cmd_prefix = f"{compiler.gen_prefix}/{name}"
     if not compiled["releases"]:
-        print(f"[skip] {name}: aucune release avec un template implémenté "
-              f"(traitées à part: {', '.join(compiled['skipped']) or 'aucune'})")
-        return 0
+        print(f"[skip] {name}: aucune release avec un template impl\u00e9ment\u00e9 "
+              f"(trait\u00e9es \u00e0 part: {', '.join(compiled['skipped']) or 'aucune'})")
     if check:
         tmp = root / f".check-{name}"
         try:
             if tmp.exists():
                 shutil.rmtree(tmp)
             tmp.mkdir(parents=True)
-            compiler.emit_cue(name, compiled, tmp)
-            expected = {}
-            for p in sorted(tmp.iterdir()):
-                expected[p.name] = p.read_text(encoding="utf-8")
-            for rel_name in compiled["releases"]:
-                expected[f"{rel_name}-values.yaml"] = compiler.values_yaml_text(
-                    rel_name, f"./{tmp.relative_to(root)}", cue_bin)
+            expected = compiler.emit_all(name, compiled, tmp, cmd_prefix, cue_bin)
             drift = []
             for fname, text in expected.items():
                 cur = outdir / fname
                 if not cur.is_file() or cur.read_text(encoding="utf-8") != text:
                     drift.append(fname)
             if drift:
-                print(f"[check] {name}: generated/ n'est pas à jour: {', '.join(drift)}", file=sys.stderr)
+                print(f"[check] {name}: {compiler.gen_prefix} n'est pas \u00e0 jour: {', '.join(drift)}", file=sys.stderr)
                 return 1
-            print(f"[check] {name}: à jour")
+            print(f"[check] {name}: \u00e0 jour")
             return 0
         finally:
             if tmp.exists():
                 shutil.rmtree(tmp)
-    outdir.mkdir(parents=True, exist_ok=True)
-    compiler.emit_cue(name, compiled, outdir)
+    written = compiler.emit_all(name, compiled, outdir, cmd_prefix, cue_bin)
     for rel_name, res in compiled["releases"].items():
-        ypath = compiler.write_values(name, rel_name, outdir, cue_bin)
-        print(f"[gen] {name}: {ypath.relative_to(root)} ({res['service']})")
+        print(f"[gen] {name}: {cmd_prefix}/helm/{rel_name}-values.yaml ({res['service']})")
+    print(f"[gen] {name}: {len(written)} fichiers sous {cmd_prefix}/ (helm, umbrella, argo, flux)")
     for rel_name in compiled["skipped"]:
-        print(f"[skip] {name}: release '{rel_name}' sans template implémenté (traitée à part)")
+        print(f"[skip] {name}: release '{rel_name}' sans template impl\u00e9ment\u00e9 (trait\u00e9 \u00e0 part)")
     return 0
 
 
@@ -496,7 +622,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("platforms", nargs="*", help="noms de platforms (défaut: toutes celles de platforms/)")
     ap.add_argument("--root", default=str(REPO_ROOT), help="racine du dépôt (défaut: racine du script)")
-    ap.add_argument("--check", action="store_true", help="vérifie que generated/ est à jour sans écrire")
+    ap.add_argument("--check", action="store_true", help="vérifie que python/generated/ est à jour sans écrire")
     args = ap.parse_args()
     root = Path(args.root).resolve()
     names = args.platforms or sorted(p.stem for p in (root / "platforms").glob("*.yaml"))

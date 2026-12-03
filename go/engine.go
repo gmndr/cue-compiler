@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/gmndr/cue-compiler/go/templates"
 )
 
 var (
@@ -97,9 +99,10 @@ func sortedKeys(m map[string]interface{}) []string {
 	return keys
 }
 
-// Compiler lit le catalog/ et compile les platforms/ en generated/.
+// Compiler lit le catalog/ et compile les platforms/ en <GenPrefix>/.
 type Compiler struct {
 	Root         string
+	GenPrefix    string // arborescence de sortie du moteur : "go/generated"
 	Services     map[string]map[string]interface{}
 	Contracts    map[string]map[string]interface{}
 	Provisioners map[string]map[string]interface{}
@@ -118,7 +121,7 @@ func NewCompiler(root string) (*Compiler, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Compiler{Root: root, Services: services, Contracts: contracts, Provisioners: provisioners}, nil
+	return &Compiler{Root: root, GenPrefix: "go/generated", Services: services, Contracts: contracts, Provisioners: provisioners}, nil
 }
 
 func (c *Compiler) releaseNamespace(platform map[string]interface{}, release map[string]interface{}) (string, error) {
@@ -324,7 +327,7 @@ func (c *Compiler) compilePlatform(name string) (*Compiled, error) {
 			return nil, fail("release '%s': service '%s' absent de catalog/services/", relName, asMap(rel)["service"])
 		}
 		tplFile, _ := asMap(service["spec"])["templateFile"].(string)
-		tpl := templates[tplFile]
+		tpl := templates.Registry[tplFile]
 		if tplFile == "" || tpl == nil {
 			skipped = append(skipped, relName)
 			continue
@@ -350,7 +353,7 @@ func (c *Compiler) compilePlatform(name string) (*Compiled, error) {
 		if err != nil {
 			return nil, err
 		}
-		ctx := &TemplateContext{
+		ctx := &templates.Context{
 			Platform: name, Release: relName, Namespace: ns,
 			Service:     asMap(rel)["service"].(string),
 			Parameters:  asMap(rel["parameters"]),

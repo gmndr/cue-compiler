@@ -57,8 +57,8 @@ def make_fixture_root(td: str) -> Path:
     (root / "catalog/services/fixture.yaml").write_text(FIXTURE_SERVICE, encoding="utf-8")
     (root / "platforms").mkdir()
     (root / "platforms/fixture.yaml").write_text(FIXTURE_PLATFORM, encoding="utf-8")
-    (root / "templates").mkdir()
-    (root / "templates/fixture.py").write_text(FIXTURE_TEMPLATE, encoding="utf-8")
+    (root / "python/templates").mkdir(parents=True)
+    (root / "python/templates/fixture.py").write_text(FIXTURE_TEMPLATE, encoding="utf-8")
     return root
 
 
@@ -94,7 +94,7 @@ class TestSchemaValidation(unittest.TestCase):
         contract = cp.load_yaml(REPO_ROOT / "catalog/contracts/hive-metastore.yaml")
         cue = cp.schema_struct_cue(contract["spec"]["binding"])
         self.assertIn("warehouse: string", cue)
-        self.assertIn('thriftUri: string =~ "^thrift://"', cue)
+        self.assertIn('thriftUri: string & =~"^thrift://"', cue)
 
 
 class TestResolveConnection(unittest.TestCase):
@@ -187,15 +187,15 @@ class TestEngineEndToEnd(unittest.TestCase):
             root = make_fixture_root(td)
             rc = self._compile_with_fake_cue(root, "fixture", check=False)
             self.assertEqual(rc, 0)
-            outdir = root / "generated/fixture"
-            values = cp.load_yaml(outdir / "app-values.yaml")
+            outdir = root / "python/generated/fixture"
+            values = cp.load_yaml(outdir / "helm" / "app-values.yaml")
             self.assertEqual(values["server"]["workers"], 3)
             contracts = (outdir / "contracts.cue").read_text(encoding="utf-8")
             self.assertIn("#contract_s3_bucket_binding", contracts)
             app_cue = (outdir / "app.cue").read_text(encoding="utf-8")
             self.assertIn("storage: #contract_s3_bucket_binding & {", app_cue)
             self.assertEqual(self._compile_with_fake_cue(root, "fixture", check=True), 0)
-            (outdir / "app-values.yaml").write_text("tampered: true\n", encoding="utf-8")
+            (outdir / "helm" / "app-values.yaml").write_text("tampered: true\n", encoding="utf-8")
             self.assertEqual(self._compile_with_fake_cue(root, "fixture", check=True), 1)
 
     def test_platform_without_template_is_skipped(self):
@@ -205,7 +205,9 @@ class TestEngineEndToEnd(unittest.TestCase):
                 "      service: fixture\n", "      service: seaweedfs\n"), encoding="utf-8")
             rc = self._compile_with_fake_cue(root, "fixture", check=False)
             self.assertEqual(rc, 0)
-            self.assertFalse((root / "generated").exists())
+            outdir = root / "python/generated/fixture"
+            self.assertFalse(list(outdir.glob("helm/*-values.yaml")))
+            self.assertTrue((outdir / "helm/plan.yaml").is_file())
 
 
 if __name__ == "__main__":

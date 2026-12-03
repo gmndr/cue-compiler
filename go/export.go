@@ -76,6 +76,164 @@ func cueExport(dir, expr string) (string, error) {
 	return buf.String(), nil
 }
 
+// emitAll écrit l'arborescence générée complète d'une platform sous outdir :
+//
+//	<outdir>/                 : contracts.cue, <release>.cue
+//	<outdir>/helm/            : <release>-values.yaml, plan.yaml, commands.sh
+//	<outdir>/umbrella/        : Chart.yaml, values.yaml, commands.sh
+//	<outdir>/argo|flux/       : .gitkeep (réservés ArgoCD / Flux)
+//
+// cmdPrefix est le chemin relatif (depuis la racine du dépôt) utilisé dans
+// les commandes générées, ex. "go/generated/trino-tenant".
+// Retourne la map chemin-relatif -> contenu de tous les fichiers écrits
+// (pour le mode --check).
+func (c *Compiler) emitAll(name string, compiled *Compiled, outdir, cmdPrefix string) (map[string]string, error) {
+	if err := c.emitCueFiles(name, compiled, outdir); err != nil {
+		return nil, err
+	}
+	written := map[string]string{}
+	record := func(rel, content string) { written[filepath.ToSlash(rel)] = content }
+
+	entries, err := os.ReadDir(outdir)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".cue") {
+			data, _ := os.ReadFile(filepath.Join(outdir, e.Name()))
+			record(e.Name(), string(data))
+		}
+	}
+
+	helmDir := filepath.Join(outdir, "helm")
+	umbDir := filepath.Join(outdir, "umbrella")
+	for _, d := range []string{helmDir, umbDir, filepath.Join(outdir, "argo"), filepath.Join(outdir, "flux")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			return nil, err
+		}
+	}
+	for _, d := range []string{"argo", "flux"} {
+		content := "# réservé (ArgoCD/Flux) — généré par le moteur\n"
+		if err := os.WriteFile(filepath.Join(outdir, d, ".gitkeep"), []byte(content), 0o644); err != nil {
+			return nil, err
+		}
+		record(d+"/.gitkeep", content)
+	}
+
+	umbrellaValues := map[string]map[string]interface{}{}
+	for _, relName := range sortedReleaseNames(compiled) {
+		text, err := cueExport(outdir, relName+".values")
+		if err != nil {
+			return nil, err
+		}
+		rel := filepath.Join("helm", relName+"-values.yaml")
+		if err := os.WriteFile(filepath.Join(outdir, rel), []byte(text), 0o644); err != nil {
+			return nil, err
+		}
+		record(rel, text)
+		umbrellaValues[relName] = compiled.Releases[relName].Values
+	}
+
+	plan, err := c.buildPlan(name)
+	if err != nil {
+		return nil, err
+	}
+	planYAML, err := yaml.Marshal(plan)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(filepath.Join(helmDir, "plan.yaml"), planYAML, 0o644); err != nil {
+		return nil, err
+	}
+	record("helm/plan.yaml", string(planYAML))
+
+	var cmds strings.Builder
+	cmds.WriteString("#!/bin/sh\n# Plan de déploiement généré — commandes Helm dans l'ordre topologique.\n# Exécuter depuis la racine du dépôt.\nset -e\n")
+	for _, step := range plan.Steps {
+		cmds.WriteString(step.Command + "\n")
+	}
+	if err := os.WriteFile(filepath.Join(helmDir, "commands.sh"), []byte(cmds.String()), 0o755); err != nil {
+		return nil, err
+	}
+	record("helm/commands.sh", cmds.String())
+
+	// umbrella/Chart.yaml : une dépendance par release (alias = release).
+	deps := []interface{}{}
+	for _, step := range plan.Steps {
+		repo := step.Chart
+		chartName := chartNameOf(step)
+		if _, err := os.Stat(filepath.Join(c.Root, "charts", chartName)); err == nil {
+			// le chemin file:// est relatif au répertoire logique de
+			// l'umbrella (pas au répertoire temporaire du mode --check)
+			logicalUmbDir := filepath.Join(c.Root, filepath.FromSlash(cmdPrefix), "umbrella")
+			rel, err := filepath.Rel(logicalUmbDir, filepath.Join(c.Root, "charts", chartName))
+			if err == nil {
+				repo = "file://" + filepath.ToSlash(rel)
+			}
+		}
+		deps = append(deps, map[string]interface{}{
+			"name":       chartName,
+			"version":    step.Version,
+			"repository": repo,
+			"alias":      step.Release,
+			"condition":  step.Release + ".enabled",
+		})
+	}
+	chartYAML, err := yaml.Marshal(map[string]interface{}{
+		"apiVersion":   "v2",
+		"name":         "okdp-umbrella-" + name,
+		"description":  "Umbrella chart généré pour la platform " + name + " — déploie les releases dans l'ordre des dépendances.",
+		"type":         "application",
+		"version":      "0.1.0",
+		"dependencies": deps,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(filepath.Join(umbDir, "Chart.yaml"), chartYAML, 0o644); err != nil {
+		return nil, err
+	}
+	record("umbrella/Chart.yaml", string(chartYAML))
+
+	// umbrella/values.yaml : values nestées par release + enabled: true.
+	uv := map[string]interface{}{}
+	for _, step := range plan.Steps {
+		entry := map[string]interface{}{"enabled": true}
+		if v, ok := umbrellaValues[step.Release]; ok {
+			for k, val := range v {
+				entry[k] = val
+			}
+		}
+		uv[step.Release] = entry
+	}
+	uvYAML, err := yaml.Marshal(uv)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(filepath.Join(umbDir, "values.yaml"), uvYAML, 0o644); err != nil {
+		return nil, err
+	}
+	record("umbrella/values.yaml", string(uvYAML))
+
+	umbCmds := fmt.Sprintf("#!/bin/sh\n# Déploiement par umbrella chart — exécuter depuis la racine du dépôt.\nset -e\nhelm dependency build %s\nhelm upgrade --install %s %s -n %s -f %s/values.yaml\n",
+		cmdPrefix+"/umbrella", name, cmdPrefix+"/umbrella", plan.Namespace, cmdPrefix+"/umbrella")
+	if err := os.WriteFile(filepath.Join(umbDir, "commands.sh"), []byte(umbCmds), 0o755); err != nil {
+		return nil, err
+	}
+	record("umbrella/commands.sh", umbCmds)
+
+	return written, nil
+}
+
+func sortedReleaseNames(compiled *Compiled) []string {
+	names := make([]string, 0, len(compiled.Releases))
+	for rn := range compiled.Releases {
+		names = append(names, rn)
+	}
+	sort.Strings(names)
+	return names
+}
+
 func compileOne(root, name string, check bool) int {
 	compiler, err := NewCompiler(root)
 	if err != nil {
@@ -87,11 +245,11 @@ func compileOne(root, name string, check bool) int {
 		fmt.Fprintf(os.Stderr, "[err] %s: %v\n", name, err)
 		return 1
 	}
-	outdir := filepath.Join(root, "generated", name)
+	outdir := filepath.Join(root, filepath.FromSlash(compiler.GenPrefix), name)
+	cmdPrefix := compiler.GenPrefix + "/" + name
 	if len(compiled.Releases) == 0 {
 		fmt.Printf("[skip] %s: aucune release avec un template implémenté (traitées à part: %s)\n",
 			name, strings.Join(compiled.Skipped, ", "))
-		return 0
 	}
 	if check {
 		tmp := filepath.Join(root, ".check-"+name)
@@ -101,23 +259,10 @@ func compileOne(root, name string, check bool) int {
 			return 1
 		}
 		defer os.RemoveAll(tmp)
-		if err := compiler.emitCueFiles(name, compiled, tmp); err != nil {
+		expected, err := compiler.emitAll(name, compiled, tmp, cmdPrefix)
+		if err != nil {
 			fmt.Fprintf(os.Stderr, "[err] %s: %v\n", name, err)
 			return 1
-		}
-		expected := map[string]string{}
-		entries, _ := os.ReadDir(tmp)
-		for _, e := range entries {
-			data, _ := os.ReadFile(filepath.Join(tmp, e.Name()))
-			expected[e.Name()] = string(data)
-		}
-		for relName := range compiled.Releases {
-			text, err := cueExport(tmp, relName+".values")
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "[err] %s: %v\n", name, err)
-				return 1
-			}
-			expected[relName+"-values.yaml"] = text
 		}
 		var drift []string
 		for fname, text := range expected {
@@ -128,35 +273,22 @@ func compileOne(root, name string, check bool) int {
 		}
 		sort.Strings(drift)
 		if len(drift) > 0 {
-			fmt.Fprintf(os.Stderr, "[check] %s: generated/ n'est pas à jour: %s\n", name, strings.Join(drift, ", "))
+			fmt.Fprintf(os.Stderr, "[check] %s: %s n'est pas à jour: %s\n",
+				name, compiler.GenPrefix, strings.Join(drift, ", "))
 			return 1
 		}
 		fmt.Printf("[check] %s: à jour\n", name)
 		return 0
 	}
-	if err := compiler.emitCueFiles(name, compiled, outdir); err != nil {
+	written, err := compiler.emitAll(name, compiled, outdir, cmdPrefix)
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "[err] %s: %v\n", name, err)
 		return 1
 	}
-	relNames := make([]string, 0, len(compiled.Releases))
-	for rn := range compiled.Releases {
-		relNames = append(relNames, rn)
+	for _, relName := range sortedReleaseNames(compiled) {
+		fmt.Printf("[gen] %s: %s/%s/helm/%s-values.yaml (%s)\n", name, compiler.GenPrefix, name, relName, compiled.Releases[relName].Service)
 	}
-	sort.Strings(relNames)
-	for _, relName := range relNames {
-		text, err := cueExport(outdir, relName+".values")
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "[err] %s: %v\n", name, err)
-			return 1
-		}
-		ypath := filepath.Join(outdir, relName+"-values.yaml")
-		if err := os.WriteFile(ypath, []byte(text), 0o644); err != nil {
-			fmt.Fprintf(os.Stderr, "[err] %s: %v\n", name, err)
-			return 1
-		}
-		rel, _ := filepath.Rel(root, ypath)
-		fmt.Printf("[gen] %s: %s (%s)\n", name, rel, compiled.Releases[relName].Service)
-	}
+	fmt.Printf("[gen] %s: %d fichiers sous %s/%s/ (helm, umbrella, argo, flux)\n", name, len(written), compiler.GenPrefix, name)
 	for _, relName := range compiled.Skipped {
 		fmt.Printf("[skip] %s: release '%s' sans template implémenté (traité à part)\n", name, relName)
 	}
