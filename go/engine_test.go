@@ -211,8 +211,8 @@ func TestEngineEndToEndFixture(t *testing.T) {
 	if rc := compileOne(td, "fixture", false); rc != 0 {
 		t.Fatalf("compile rc=%d", rc)
 	}
-	outdir := filepath.Join(td, "generated/fixture")
-	data, err := os.ReadFile(filepath.Join(outdir, "app-values.yaml"))
+	outdir := filepath.Join(td, "go/generated/fixture")
+	data, err := os.ReadFile(filepath.Join(outdir, "helm", "app-values.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +246,7 @@ func TestEngineEndToEndFixture(t *testing.T) {
 	if rc := compileOne(td, "fixture", true); rc != 0 {
 		t.Fatalf("check rc=%d, expected 0", rc)
 	}
-	if err := os.WriteFile(filepath.Join(outdir, "app-values.yaml"), []byte("tampered: true\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(outdir, "helm", "app-values.yaml"), []byte("tampered: true\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if rc := compileOne(td, "fixture", true); rc != 1 {
@@ -264,7 +264,7 @@ func TestTrinoTemplateEndToEnd(t *testing.T) {
 	if rc := compileOne(td, "trino-tenant", false); rc != 0 {
 		t.Fatalf("compile trino-tenant rc=%d", rc)
 	}
-	data, err := os.ReadFile(filepath.Join(td, "generated/trino-tenant/trino-values.yaml"))
+	data, err := os.ReadFile(filepath.Join(td, "go/generated/trino-tenant/helm/trino-values.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}

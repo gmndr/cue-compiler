@@ -99,9 +99,10 @@ func sortedKeys(m map[string]interface{}) []string {
 	return keys
 }
 
-// Compiler lit le catalog/ et compile les platforms/ en generated/.
+// Compiler lit le catalog/ et compile les platforms/ en <GenPrefix>/.
 type Compiler struct {
 	Root         string
+	GenPrefix    string // arborescence de sortie du moteur : "go/generated"
 	Services     map[string]map[string]interface{}
 	Contracts    map[string]map[string]interface{}
 	Provisioners map[string]map[string]interface{}
@@ -120,7 +121,7 @@ func NewCompiler(root string) (*Compiler, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Compiler{Root: root, Services: services, Contracts: contracts, Provisioners: provisioners}, nil
+	return &Compiler{Root: root, GenPrefix: "go/generated", Services: services, Contracts: contracts, Provisioners: provisioners}, nil
 }
 
 func (c *Compiler) releaseNamespace(platform map[string]interface{}, release map[string]interface{}) (string, error) {

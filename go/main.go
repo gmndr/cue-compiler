@@ -42,7 +42,7 @@ func defaultRoot() string {
 
 func main() {
 	root := flag.String("root", defaultRoot(), "racine du dépôt (défaut : racine du dépôt)")
-	check := flag.Bool("check", false, "vérifie que generated/ est à jour sans écrire")
+	check := flag.Bool("check", false, "vérifie que go/generated/ est à jour sans écrire")
 	flag.Parse()
 
 	names := flag.Args()
