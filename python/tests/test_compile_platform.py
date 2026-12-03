@@ -1,13 +1,15 @@
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import yaml
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(REPO_ROOT / "tools"))
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+sys.path.insert(0, str(REPO_ROOT / "python" / "tools"))
 
 import compile_platform as cp
 
@@ -55,8 +57,8 @@ def make_fixture_root(td: str) -> Path:
     (root / "catalog/services/fixture.yaml").write_text(FIXTURE_SERVICE, encoding="utf-8")
     (root / "platforms").mkdir()
     (root / "platforms/fixture.yaml").write_text(FIXTURE_PLATFORM, encoding="utf-8")
-    (root / "templates").mkdir()
-    (root / "templates/fixture.py").write_text(FIXTURE_TEMPLATE, encoding="utf-8")
+    (root / "python/templates").mkdir(parents=True)
+    (root / "python/templates/fixture.py").write_text(FIXTURE_TEMPLATE, encoding="utf-8")
     return root
 
 
@@ -92,7 +94,7 @@ class TestSchemaValidation(unittest.TestCase):
         contract = cp.load_yaml(REPO_ROOT / "catalog/contracts/hive-metastore.yaml")
         cue = cp.schema_struct_cue(contract["spec"]["binding"])
         self.assertIn("warehouse: string", cue)
-        self.assertIn('thriftUri: string =~ "^thrift://"', cue)
+        self.assertIn('thriftUri: string & =~"^thrift://"', cue)
 
 
 class TestResolveConnection(unittest.TestCase):
@@ -141,33 +143,71 @@ class TestResolveConnection(unittest.TestCase):
             self.compiler.resolve_connection(self.platform, "trino", "x", {"claimRef": "inexistant"})
 
 
-class TestEngineEndToEnd(unittest.TestCase):
-    def test_compile_check_and_drift_with_fixture(self):
+class TestCueRequired(unittest.TestCase):
+    def test_missing_cue_binary_fails(self):
+        with mock.patch.object(cp.shutil, "which", return_value=None):
+            with self.assertRaises(cp.CompileError) as ctx:
+                cp.find_cue()
+            self.assertIn("cue", str(ctx.exception))
+
+    def test_too_old_cue_version_fails(self):
+        with mock.patch.object(cp.shutil, "which", return_value="/fake/cue"), \
+             mock.patch.object(cp.subprocess, "run",
+                               return_value=subprocess.CompletedProcess([], 0, "cue version v0.8.0\n", "")):
+            with self.assertRaises(cp.CompileError) as ctx:
+                cp.find_cue()
+            self.assertIn("v0.9", str(ctx.exception))
+
+    def test_compile_one_requires_cue(self):
         with tempfile.TemporaryDirectory() as td:
             root = make_fixture_root(td)
-            rc = cp.compile_one(root, "fixture", check=False)
-            self.assertEqual(rc, 0)
-            outdir = root / "generated/fixture"
-            values = cp.load_yaml(outdir / "app-values.yaml")
+            with mock.patch.object(cp.shutil, "which", return_value=None):
+                with self.assertRaises(cp.CompileError):
+                    cp.compile_one(root, "fixture", check=False)
+
+
+class TestEngineEndToEnd(unittest.TestCase):
+    def _compile_with_fake_cue(self, root, name, check):
+        fake_export = lambda cue_bin, cwd, cue_dir_rel, rel_name: "# fake cue export\nserver:\n  workers: 3\n"
+        with mock.patch.object(cp, "find_cue", return_value="/fake/cue"), \
+             mock.patch.object(cp, "run_cue_export", side_effect=fake_export):
+            return cp.compile_one(root, name, check=check)
+
+    def test_compile_platform_values_without_cue(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = make_fixture_root(td)
+            compiled = cp.Compiler(root).compile_platform("fixture")
+            values = compiled["releases"]["app"]["values"]
             self.assertEqual(values["server"]["workers"], 3)
             self.assertEqual(values["storage"]["endpoint"], "http://s3.test-ns.svc.cluster.local:8333")
             self.assertEqual(values["storage"]["bucket"], "data")
+
+    def test_compile_check_and_drift_with_fixture(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = make_fixture_root(td)
+            rc = self._compile_with_fake_cue(root, "fixture", check=False)
+            self.assertEqual(rc, 0)
+            outdir = root / "python/generated/fixture"
+            values = cp.load_yaml(outdir / "helm" / "app-values.yaml")
+            self.assertEqual(values["server"]["workers"], 3)
             contracts = (outdir / "contracts.cue").read_text(encoding="utf-8")
             self.assertIn("#contract_s3_bucket_binding", contracts)
             app_cue = (outdir / "app.cue").read_text(encoding="utf-8")
             self.assertIn("storage: #contract_s3_bucket_binding & {", app_cue)
-            self.assertEqual(cp.compile_one(root, "fixture", check=True), 0)
-            (outdir / "app-values.yaml").write_text("tampered: true\n", encoding="utf-8")
-            self.assertEqual(cp.compile_one(root, "fixture", check=True), 1)
+            self.assertEqual(self._compile_with_fake_cue(root, "fixture", check=True), 0)
+            (outdir / "helm" / "app-values.yaml").write_text("tampered: true\n", encoding="utf-8")
+            self.assertEqual(self._compile_with_fake_cue(root, "fixture", check=True), 1)
 
     def test_platform_without_template_is_skipped(self):
         with tempfile.TemporaryDirectory() as td:
             root = make_fixture_root(td)
             (root / "platforms/fixture.yaml").write_text(FIXTURE_PLATFORM.replace(
                 "      service: fixture\n", "      service: seaweedfs\n"), encoding="utf-8")
-            rc = cp.compile_one(root, "fixture", check=False)
+            rc = self._compile_with_fake_cue(root, "fixture", check=False)
             self.assertEqual(rc, 0)
-            self.assertFalse((root / "generated").exists())
+            outdir = root / "python/generated/fixture"
+            self.assertFalse(list(outdir.glob("helm/*-values.yaml")))
+            self.assertTrue((outdir / "helm/plan.yaml").is_file())
 
 
 if __name__ == "__main__":
