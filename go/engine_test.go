@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/gmndr/cue-compiler/go/templates"
 )
 
 func repoRoot(t *testing.T) string {
@@ -151,7 +153,7 @@ spec:
         storage: { claimRef: data-bucket }
 `
 
-func fixtureTemplate(ctx *TemplateContext) (map[string]interface{}, error) {
+func fixtureTemplate(ctx *templates.Context) (map[string]interface{}, error) {
 	storage := asMap(ctx.Connections["storage"]["binding"])
 	return map[string]interface{}{
 		"server":  map[string]interface{}{"workers": ctx.Parameters["workers"]},
@@ -173,8 +175,8 @@ func makeFixtureRoot(t *testing.T) string {
 	if err := os.WriteFile(filepath.Join(td, "platforms/fixture.yaml"), []byte(fixturePlatform), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	templates["fixture"] = fixtureTemplate
-	t.Cleanup(func() { delete(templates, "fixture") })
+	templates.Registry["fixture"] = fixtureTemplate
+	t.Cleanup(func() { delete(templates.Registry, "fixture") })
 	return td
 }
 
