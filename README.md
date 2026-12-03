@@ -12,7 +12,7 @@ Travaux dans le cadre des recherches d'alternatives à [okdp-compiler](https://g
 - résout les `claims`, `claimRef` et `connectionRef` de chaque release en bindings conformes aux contrats : endpoints calculés depuis le provisioner, `thriftUri`,
   entrepôt, et références de secrets uniquement
 - valide les `claims` et `bindings` via les contrats et exprime le tout en format **CUE** (schémas des contrats + bindings + values) : `cue vet` valide, `cue export` génère le yaml ;
-- produit les `values` de chaque chart depuis le template du service (`templates/<spec.templateFile>.py`)
+- produit les `values` de chaque chart depuis le template du service (`python/templates/<spec.templateFile>.py`, ou registre Go dans `go/template.go`)
 - écrit le résultat dans `generated/<platform>/` : un fichier `values` minimal par release et directement utilisable avec `helm ... -f`
 
 **Ce que ça ne fait pas (encore)** :
@@ -33,11 +33,16 @@ platforms/                          # INPUT : claims d'un gestionnaire
 ├── trino-tenant.yaml               #   Ex. Trino + Hive Metastore + S3 + PostgreSQL
 └── jupyterhub-*.yaml
 charts/trino/                       # chart upstream OFFICIEL trino 1.42.2 (appVersion 480)
-tools/                              # MOTEUR
-└── compile_platform.py             #   Compilateur : platforms/ + catalog/ -> generated/<platform>/
-templates/
-└── trino.py                        #   Template de values du service trino (spec.templateFile: trino)
-tests/                              # tests unitaires (moteur + template trino)
+python/                             # MOTEUR Python
+├── tools/
+│   └── compile_platform.py         #   Compilateur : platforms/ + catalog/ -> generated/<platform>/
+├── templates/                      #   Templates de values par service (spec.templateFile, ex. trino.py)
+└── tests/                          #   tests unitaires (moteur + templates)
+go/                                 # MOTEUR Go (CUE embarqué via cuelang.org/go, sans binaire `cue`)
+├── main.go                         #   CLI : cd go && go run . [--root DIR] [--check] [platform ...]
+├── engine.go, schema.go, cueemit.go, export.go  # moteur (résolution, validation, émission CUE, export)
+├── template.go, template_trino.go  #   registre des templates (équivalent Go de python/templates/)
+└── engine_test.go                  #   tests unitaires
 generated/<platform>/               # OUTPUT du compilateur
 └── trino-tenant/
     ├── contracts.cue               #   Schémas CUE des contrats utilisés (depuis catalog/contracts/)
@@ -55,7 +60,8 @@ rendre/déployer. Voir §4, étape 0, pour savoir quand le (re)tirer.
 
 | Outil | Obligatoire | Pourquoi |
 |---|---|---|
-| `python3` (>= 3.8) + `PyYAML` (`pip install pyyaml`) | oui | exécution du compilateur (`tools/compile_platform.py`) |
+| `python3` (>= 3.8) + `PyYAML` (`pip install pyyaml`) | oui (moteur Python) | exécution du compilateur (`python/tools/compile_platform.py`) |
+| `go` (>= 1.23) | oui (moteur Go) | moteur alternatif dans `go/` (`cd go && go run .`) : CUE embarqué via `cuelang.org/go`, **sans** binaire `cue` externe |
 | **`cue` >= v0.9.0** | **oui** | les fichiers `values` YAML sont produits exclusivement par `cue export`, et la validation par `cue vet`. Sans le binaire `cue` dans le `PATH` (ou version < v0.9.0), le compilateur échoue avec une erreur explicite |
 | `helm` | recommandé | smoke-tests (`helm template`) et déploiement (`helm upgrade --install`) |
 
@@ -86,12 +92,17 @@ Ordre des opérations, depuis la racine du dépôt :
 helm repo add trino https://trinodb.github.io/charts/ && helm repo update
 helm pull trino/trino --version 1.42.2 --untar --untardir charts   # voir §6 pour les alternatives
 
-# 1. Compiler les platforms (toutes, ou une seule)
-python3 tools/compile_platform.py                  # toutes les platforms de platforms/
-python3 tools/compile_platform.py trino-tenant     # une seule platform
+# 1. Compiler les platforms (toutes, ou une seule) — moteur Python
+python3 python/tools/compile_platform.py                  # toutes les platforms de platforms/
+python3 python/tools/compile_platform.py trino-tenant     # une seule platform
+
+# 1bis. Idem avec le moteur Go (CUE embarqué ; produit les mêmes generated/)
+cd go && go run .                  # toutes les platforms
+cd go && go run . trino-tenant     # une seule platform
 
 # 2. Vérifier que les fichiers commités sous generated/ sont à jour (check CI)
-python3 tools/compile_platform.py --check
+python3 python/tools/compile_platform.py --check
+cd go && go run . --check
 
 # 3. Validation CUE : bindings conformes aux contrats, values régénérées à l'identique
 cue vet ./generated/trino-tenant
@@ -125,8 +136,9 @@ Pour `platforms/trino-tenant.yaml`, le compilateur génère `generated/trino-ten
 
 ### Ajouter un service
 
-Créer `templates/<templateFile>.py` avec une fonction `render(ctx)` — `ctx` reçoit `release`, `namespace`, `parameters`, `connections` (bindings résolus), `chart` et
+Créer `python/templates/<templateFile>.py` avec une fonction `render(ctx)` — `ctx` reçoit `release`, `namespace`, `parameters`, `connections` (bindings résolus), `chart` et
 `chart_defaults` — et renseigner `spec.templateFile` dans `catalog/services/<service>.yaml`.
+Pour le moteur Go, enregistrer une fonction `func(ctx *TemplateContext) (map[string]interface{}, error)` dans le registre `templates` de `go/template.go`.
 
 ## 5. Plan de déploiement des applications
 
@@ -146,11 +158,12 @@ Les bindings (secrets `okdp-bind-...`) sont provisionnés par les charts de `cat
 ### Tests
 
 ```sh
-python3 -m unittest discover -s tests -v
+python3 -m unittest discover -s python/tests -v   # moteur Python
+cd go && go test ./...                            # moteur Go
 ```
 
-- `tests/test_compile_platform.py` : le moteur (validation des contrats, résolution des connexions, émission CUE, `--check` et détection de dérive — via une fixture service/template, indépendante de Trino)
-- `tests/test_trino_template.py` : le template trino (minimalité des values, propriétés du catalogue `hive`, invariant « aucun secret en clair », fichiers `generated/` à jour)
+- `python/tests/test_compile_platform.py` : le moteur Python (validation des contrats, résolution des connexions, émission CUE, `--check` et détection de dérive — via une fixture service/template, indépendante de Trino)
+- `go/engine_test.go` : le moteur Go (mêmes invariants + template trino de bout en bout sur `trino-tenant`)
 
 ### Chart upstream Trino (1.42.2)
 
