@@ -77,6 +77,15 @@ go install cuelang.org/go/cmd/cue@v0.9.0      # binaire dans $(go env GOPATH)/bi
 
 Vérification : `cue version` doit afficher `v0.9.x` ou supérieur (le module CUE épingle le langage `v0.9.0`, voir §6).
 
+```sh
+# Moteur Python : PyYAML + binaire `cue` >= v0.9.0 requis
+python3 -m pip install pyyaml
+cue version
+
+# Moteur Go : `go` >= 1.23 suffit, aucun binaire `cue` nécessaire pour compiler
+go version
+```
+
 ## 4. Usage
 
 Ordre des opérations, depuis la racine du dépôt :
